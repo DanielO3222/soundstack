@@ -12,6 +12,13 @@ const hash = s => { let h = 2166136261; for (const c of String(s)) { h ^= c.char
 let st = { favs: [], shuffle: false, repeat: 'all', favOnly: false, last: null };
 try { Object.assign(st, JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) {}
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(st)); } catch (e) {} };
+// songs removed on this phone (ids like "b:songs/<slug>.mp3" for bundled songs, "u…" for songs added with ＋)
+const DEL_KEY = 'deletedTrackIds';
+let deletedIds = []; try { deletedIds = JSON.parse(localStorage.getItem(DEL_KEY) || '[]') || []; } catch (e) {}
+const saveDeleted = () => { try { localStorage.setItem(DEL_KEY, JSON.stringify(deletedIds)); } catch (e) {} };
+let removedInfo = {}; try { removedInfo = JSON.parse(localStorage.getItem('ss-removed-info') || '{}') || {}; } catch (e) {}   // titles/covers for removed songs no longer in tracks.json
+const saveRemovedInfo = () => { try { localStorage.setItem('ss-removed-info', JSON.stringify(removedInfo)); } catch (e) {} };
+let catalog = [];      // every bundled song from tracks.json, including ones removed on this phone
 let lib = [];          // all songs: {id, title, artist, style, cover, color, duration, peaks, url, user, pending}
 let queue = [];        // indices into lib in play order (filtered by favorites)
 let pos = 0;           // unbounded position; front song = queue[mod(pos)]
@@ -108,10 +115,14 @@ function genCover(title) {   // only for songs with no embedded art
 const idb = { db: null };
 function dbOpen() {
   if (idb.db) return Promise.resolve(idb.db);
-  return new Promise((ok, no) => { const r = indexedDB.open('soundstack', 1); r.onupgradeneeded = () => r.result.createObjectStore('songs', { keyPath: 'id' }); r.onsuccess = () => ok(idb.db = r.result); r.onerror = () => no(r.error); });
+  return new Promise((ok, no) => { const r = indexedDB.open('soundstack', 2); r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains('songs')) d.createObjectStore('songs', { keyPath: 'id' }); if (!d.objectStoreNames.contains('removed')) d.createObjectStore('removed', { keyPath: 'id' }); }; r.onsuccess = () => ok(idb.db = r.result); r.onerror = () => no(r.error); });
 }
 async function dbAll() { const db = await dbOpen(); return new Promise((ok, no) => { const r = db.transaction('songs').objectStore('songs').getAll(); r.onsuccess = () => ok(r.result || []); r.onerror = () => no(r.error); }); }
 async function dbPut(v) { const db = await dbOpen(); return new Promise((ok, no) => { const t = db.transaction('songs', 'readwrite'); t.objectStore('songs').put(v); t.oncomplete = ok; t.onerror = () => no(t.error); }); }
+async function dbStore(store, mode, fn) { const db = await dbOpen(); return new Promise((ok, no) => { const t = db.transaction(store, mode); const r = fn(t.objectStore(store)); t.oncomplete = () => ok(r && r.result); t.onerror = () => no(t.error); }); }
+const rmAll = async () => { try { return (await dbStore('removed', 'readonly', s => s.getAll())) || []; } catch (e) { return []; } };
+const rmPut = rec => dbStore('removed', 'readwrite', s => s.put(rec));
+const rmDel = id => dbStore('removed', 'readwrite', s => s.delete(id));
 async function dbDel(id) { const db = await dbOpen(); return new Promise((ok, no) => { const t = db.transaction('songs', 'readwrite'); t.objectStore('songs').delete(id); t.oncomplete = ok; t.onerror = () => no(t.error); }); }
 
 function fromRecord(r) {
@@ -248,8 +259,20 @@ let loadedId = null;
 function loadCur() {
   const s = cur(); if (!s) return false;
   if (s.pending) { return false; }
-  if (loadedId !== s.id) { loadedId = s.id; au.src = s.url; st.last = s.id; save(); updateSession(); }
+  if (loadedId !== s.id) { loadedId = s.id; au.src = s.playUrl || s.url; st.last = s.id; save(); updateSession(); prepareOfflineSrc(s); }
   return true;
+}
+// If the song is saved offline, swap the <audio> source to a Blob URL of that copy (keeps position + play state).
+async function prepareOfflineSrc(s) {
+  if (s.user || !s.url || s.playUrl) return;
+  const blob = await cachedBlob(s.url); if (!blob || loadedId !== s.id || s.playUrl) return;
+  s.playUrl = URL.createObjectURL(blob);
+  const wasBlob = (au.getAttribute('src') || '').startsWith('blob:');
+  if (wasBlob) return;
+  const t = au.currentTime, playing = !au.paused;
+  au.src = s.playUrl;
+  const restore = () => { try { if (t) au.currentTime = t; } catch (e) {} if (playing && !userPaused) au.play().catch(() => {}); };
+  if (au.readyState >= 1) restore(); else au.addEventListener('loadedmetadata', restore, { once: true });
 }
 function play() {
   const s = cur(); if (!s) return;
@@ -288,6 +311,7 @@ au.addEventListener('timeupdate', () => { if (au.currentTime > 0) lastT = au.cur
 au.addEventListener('error', () => {
   const s = cur(); if (!au.getAttribute('src') || !s || s.id !== loadedId) return;
   if (errTries++ < 2) { const t = lastT, resume = !userPaused; errAt = t; au.src = bust(s.url); au.addEventListener('loadedmetadata', () => { try { au.currentTime = t; } catch (e) {} }, { once: true }); if (resume) au.play().catch(() => {}); return; }
+  if (!s.user && !navigator.onLine) { cachedBlob(s.url).then(b => { if (b && loadedId === s.id) { s.playUrl = URL.createObjectURL(b); au.src = s.playUrl; if (!userPaused) au.play().catch(() => {}); } else toast('This song isn’t saved offline yet. Sync when you have signal.'); }); return; }
   if (!userPaused) toast("Couldn't play this song");
 });
 let lastPos = 0;
@@ -431,6 +455,7 @@ sheet.addEventListener('click', e => { if (e.target === sheet) sheet.hidden = tr
 $('#q').addEventListener('input', renderList);
 const heartSvg = '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>';
 const xSvg = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+const trashSvg = '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 function renderList() {
   if (sheet.hidden) return;
   const q = $('#q').value.trim().toLowerCase(), ul = $('#list'); ul.innerHTML = '';
@@ -438,8 +463,9 @@ function renderList() {
   if (!items.length) { ul.innerHTML = '<li class="none">No songs match</li>'; return; }
   for (const [s, i] of items) {
     const li = document.createElement('li'); li.dataset.i = i; if (cur() === s) li.classList.add('cur');
-    li.innerHTML = `<img alt="" src="${s.cover || ''}"><div class="lt"><b></b><span></span></div><button class="lh${st.favs.includes(s.id) ? ' on' : ''}" aria-label="Favorite">${heartSvg}</button>${s.user ? `<button class="lx" aria-label="Remove">${xSvg}</button>` : ''}`;
+    li.innerHTML = `<img alt="" src="${s.cover || ''}"><div class="lt"><b></b><span></span></div><button class="lh${st.favs.includes(s.id) ? ' on' : ''}" aria-label="Favorite">${heartSvg}</button><button class="ldl" aria-label="Remove song" title="Remove">${trashSvg}</button>`;
     li.querySelector('b').textContent = s.title; li.querySelector('span').textContent = [s.duration ? fmt(s.duration) : '', s.pending ? 'MP3 not added yet' : s.style].filter(Boolean).join(' · ');
+    if (offlineIds.has(s.id)) li.querySelector('span').innerHTML = '<i class="loff">↓</i>' + li.querySelector('span').textContent;
     ul.appendChild(li);
   }
 }
@@ -447,11 +473,7 @@ function renderListCur() { if (sheet.hidden) return; const c = cur(); $('#list')
 $('#list').addEventListener('click', async e => {
   const li = e.target.closest('li[data-i]'); if (!li) return; const s = lib[+li.dataset.i];
   if (e.target.closest('.lh')) { const k = st.favs.indexOf(s.id); if (k >= 0) st.favs.splice(k, 1); else st.favs.push(s.id); save(); renderList(); if (cur() === s) $('#btn-fav').classList.toggle('on', k < 0); return; }
-  if (e.target.closest('.lx')) {
-    if (!confirm(`Remove "${s.title}" from this phone?`)) return;
-    await dbDel(s.id); if (cur() === s) { au.pause(); au.removeAttribute('src'); loadedId = null; }
-    const keep = cur() === s ? null : cur(); lib.splice(lib.indexOf(s), 1); rebuildQueue(keep || lib[0]); cards.forEach(el => el.remove()); cards.clear(); renderStack(true); showSong(0); renderList(); return;
-  }
+  if (e.target.closest('.lx') || e.target.closest('.ldl')) { removeSong(s); return; }
   jumpTo(s); sheet.hidden = true;
 });
 function jumpTo(s) {
@@ -465,6 +487,11 @@ function jumpTo(s) {
 const buzz = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
 let toastT = 0;
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
+function toastAction(m, label, fn) {
+  const t = $('#toast'); t.textContent = ''; const sp = document.createElement('span'); sp.textContent = m; const b = document.createElement('button'); b.textContent = label; b.id = 'toast-act';
+  b.onclick = () => { t.classList.remove('show'); fn(); }; t.append(sp, b); t.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 6000);
+}
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
   if (e.key === ' ') { e.preventDefault(); toggle(); } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') go(1); else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') go(-1);
@@ -482,25 +509,261 @@ async function enrichBundled(s) {
   } catch (e) {}
 }
 
+// track list comes from tracks.json (published by publish_song.py); songs.js is only a fallback for very old caches
+async function fetchCatalog() {
+  try {
+    const r = await fetch('tracks.json', { cache: 'no-store' });
+    if (r.ok) { const j = await r.json(); const arr = Array.isArray(j) ? j : j.tracks; if (Array.isArray(arr)) { catalogVersion = Array.isArray(j) ? null : j.version; return arr; } }
+  } catch (e) {}
+  return window.SONGS || null;
+}
+let catalogVersion = null;
+const bundledSong = s => ({ id: 'b:' + (s.file || s.title), slug: s.id || (s.file || '').split('/').pop().replace(/\.[^.]+$/, ''), title: s.title || (s.file || '').split('/').pop().replace(/\.[^.]+$/, ''), artist: s.artist || 'Odisus', style: s.style || '', cover: s.cover || '', color: s.color || '',
+    duration: s.duration || 0, peaks: s.peaks || null, url: s.file || '', file: s.file || '', pending: !s.file, suno: s.suno, _titleSet: !!s.title, _artistSet: !!s.artist, featured: !!s.featured });
+
+// ======================= v1.1: offline sync, remove / restore =======================
+const AUDIO_CACHE = 'suno-audio-v1', LEGACY_MUSIC = 'ss-music-1';
+const absUrl2 = u => new URL(u, location.href).href;
+let offlineIds = new Set();     // song ids whose MP3 is saved on this phone
+const canCache = typeof caches !== 'undefined';
+async function cacheMatchAny(path) {
+  if (!canCache || !path) return null;
+  const url = absUrl2(path);
+  for (const name of [AUDIO_CACHE, LEGACY_MUSIC]) { try { const c = await caches.open(name); const hit = await c.match(url, { ignoreSearch: true }); if (hit) return hit; } catch (e) {} }
+  try { return (await caches.match(url, { ignoreSearch: true })) || null; } catch (e) { return null; }
+}
+async function cachedBlob(path) { try { const hit = await cacheMatchAny(path); return hit ? await hit.blob() : null; } catch (e) { return null; } }
+async function refreshOfflineIds() {
+  const set = new Set();
+  for (const s of lib) {
+    if (s.user) { set.add(s.id); continue; }            // songs added with ＋ live in the phone's own storage
+    if (!s.url || s.pending) continue;
+    if (await cacheMatchAny(s.url)) set.add(s.id);
+  }
+  offlineIds = set; updateSyncPill(); renderManage();
+}
+const bundledActive = () => lib.filter(s => !s.user && s.url && !s.pending && !deletedIds.includes(s.id));
+const missingOffline = () => bundledActive().filter(s => !offlineIds.has(s.id));
+
+// download one file fully and store it in the offline bucket
+async function saveOffline(path, onBytes) {
+  const r = await fetch(absUrl2(path), { cache: 'no-store' });
+  if (!r.ok || r.status !== 200) throw new Error('HTTP ' + r.status);
+  let blob;
+  if (r.body && r.body.getReader && onBytes) {
+    const reader = r.body.getReader(), parts = [];
+    for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value); onBytes(value.length); }
+    blob = new Blob(parts, { type: r.headers.get('Content-Type') || '' });
+  } else blob = await r.blob();
+  const c = await caches.open(AUDIO_CACHE);
+  await c.put(absUrl2(path), new Response(blob, { status: 200, headers: { 'Content-Type': blob.type || (/\.mp3$/i.test(path) ? 'audio/mpeg' : 'image/jpeg'), 'Content-Length': String(blob.size), 'Accept-Ranges': 'bytes' } }));
+  return blob.size;
+}
+async function dropOffline(s) {   // free the phone storage used by this song's MP3 + cover
+  if (!canCache || s.user) return;
+  for (const name of await caches.keys()) {
+    if (!/^suno-audio-|^ss-music-|^ss-shell-|^ss-v/.test(name)) continue;
+    try { const c = await caches.open(name); for (const p of [s.url, s.cover]) if (p && !p.startsWith('blob:')) await c.delete(absUrl2(p), { ignoreSearch: true }); } catch (e) {}
+  }
+  if (s.playUrl) { try { URL.revokeObjectURL(s.playUrl); } catch (e) {} s.playUrl = null; }
+}
+
+// pull the newest tracks.json (JamJam publishes new songs there) and merge it in
+async function refreshCatalog() {
+  if (!navigator.onLine) return 0;
+  const arr = await fetchCatalog(); if (!arr) return 0;   // null = couldn't read the list; [] = really empty
+  const fresh = arr.map(bundledSong); catalog = fresh;
+  const users = lib.filter(s => s.user);
+  const byId = new Map(lib.filter(s => !s.user).map(s => [s.id, s]));
+  const next = fresh.filter(s => !deletedIds.includes(s.id)).map(s => { const old = byId.get(s.id); return old ? Object.assign(old, s, { playUrl: old.file === s.file ? old.playUrl : null }) : s; });
+  const before = lib.filter(s => !s.user).map(s => s.id).join('|');
+  const keep = cur();
+  lib = next.concat(users);
+  lib.forEach(predecode);
+  const changed = before !== next.map(s => s.id).join('|');
+  if (changed) { rebuildQueue(keep && lib.includes(keep) ? keep : undefined); cards.forEach(el => el.remove()); cards.clear(); renderStack(true); showSong(0); if (!loadedId || !lib.some(s => s.id === loadedId)) { loadedId = null; loadCur(); } renderList(); }
+  return changed ? 1 : 0;
+}
+
+let syncing = false;
+async function syncOffline(manual) {
+  if (syncing) return;
+  if (!canCache) { toast('Offline saving isn’t available in this browser'); return; }
+  syncing = true; setPill('busy', 'Checking…', 0);
+  try {
+    await refreshCatalog();
+    const todo = missingOffline();
+    if (!todo.length) { await refreshOfflineIds(); if (manual) toast('All songs are saved offline ✓'); return; }
+    if (!navigator.onLine) { toast(todo.length + ' song' + (todo.length > 1 ? 's' : '') + ' not saved yet. Connect to Wi-Fi or data to sync.'); return; }
+    try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}   // ask the browser not to evict saved songs
+    const total = todo.reduce((a, s) => a + (s.duration ? s.duration * 24000 : 5e6), 0); let got = 0, done = 0, failed = 0;
+    for (const s of todo) {
+      setPill('busy', 'Saving ' + (done + 1) + '/' + todo.length + '…', got / total);
+      try {
+        await saveOffline(s.url, n => { got += n; setPill('busy', 'Saving ' + (done + 1) + '/' + todo.length + '…', Math.min(.99, got / total)); });
+        if (s.cover && !s.cover.startsWith('blob:')) await saveOffline(s.cover).catch(() => {});
+        offlineIds.add(s.id);
+      } catch (e) { failed++; console.warn('sync failed', s.title, e); }
+      done++;
+    }
+    for (const s of bundledActive()) if (s.cover && !s.cover.startsWith('blob:') && !(await cacheMatchAny(s.cover))) await saveOffline(s.cover).catch(() => {});
+    await refreshOfflineIds();
+    const n = todo.length - failed;
+    toast(failed ? 'Saved ' + n + ' song' + (n === 1 ? '' : 's') + ', ' + failed + ' failed. Tap Sync to retry.' : 'Saved ' + n + ' song' + (n === 1 ? '' : 's') + ' for offline ✓');
+  } finally { syncing = false; updateSyncPill(); renderManage(); }
+}
+function setPill(cls, text, p) {
+  const b = $('#btn-sync'); if (!b) return;
+  b.className = 'syncpill' + (cls ? ' ' + cls : ''); $('#sync-t').textContent = text;
+  $('#sync-bar').style.width = p ? Math.round(p * 100) + '%' : '0';
+  const mb = $('#m-bar'); if (mb) mb.style.width = p ? Math.round(p * 100) + '%' : '0';
+}
+function updateSyncPill() {
+  if (syncing) return;
+  const all = bundledActive(), miss = missingOffline().length, saved = all.length - miss;
+  if (!all.length) setPill('', 'Offline', 0);
+  else if (!miss) setPill('ready', 'Offline Ready (' + saved + '/' + all.length + ')', 0);
+  else if (!navigator.onLine) setPill('off', 'Offline · ' + saved + '/' + all.length + ' saved', 0);
+  else setPill('new', saved ? 'Sync Offline (' + miss + ' new)' : 'Sync Offline (' + miss + ')', 0);
+}
+
+// ---------- remove with Undo ----------
+function detachFromLibrary(s) {
+  const wasCur = cur() === s, wasPlaying = !au.paused;
+  const idx = queue.length ? mod(pos, queue.length) : 0;
+  const i = lib.indexOf(s); if (i >= 0) lib.splice(i, 1);
+  if (wasCur) { au.pause(); au.removeAttribute('src'); au.load(); loadedId = null; }
+  const keep = wasCur ? null : cur();
+  rebuildQueue(keep || undefined);
+  if (wasCur && queue.length) pos = Math.min(idx, queue.length - 1);
+  cards.forEach(el => el.remove()); cards.clear(); renderStack(true); showSong(0);
+  if (wasCur && cur()) { if (wasPlaying) play(); else loadCur(); }
+  renderList(); renderManage();
+}
+async function removeSong(s) {
+  if (!s) return;
+  if (!deletedIds.includes(s.id)) deletedIds.push(s.id);
+  saveDeleted();
+  if (!s.user) { removedInfo[s.id] = { title: s.title, cover: s.cover && !s.cover.startsWith('blob:') ? s.cover : '', slug: s.slug }; saveRemovedInfo(); }
+  detachFromLibrary(s);
+  if (s.user) { try { if (s.record) await rmPut(Object.assign({}, s.record, { removedAt: Date.now() })); await dbDel(s.id); } catch (e) {} }
+  else await dropOffline(s);
+  offlineIds.delete(s.id); updateSyncPill();
+  toastAction('Removed “' + s.title + '”', 'Undo', () => restoreSong(s.id, s));
+}
+async function restoreSong(id, obj) {
+  deletedIds = deletedIds.filter(x => x !== id); saveDeleted();
+  delete removedInfo[id]; saveRemovedInfo();
+  let s = null;
+  if ((obj && obj.user) || id.startsWith('u')) {
+    try { const rec = (obj && obj.record) || (await rmAll()).find(r => r.id === id); if (rec) { await dbPut(rec); await rmDel(id); s = fromRecord(rec); } } catch (e) {}
+  } else {
+    const c = catalog.find(x => x.id === id);
+    if (c) s = Object.assign({}, c);
+  }
+  if (s && !lib.some(x => x.id === id)) {
+    if (!s.user) {   // put it back where tracks.json has it
+      const order = catalog.map(x => x.id), k = order.indexOf(id);
+      let at = lib.findIndex(x => !x.user && order.indexOf(x.id) > k);
+      if (at < 0) { at = lib.findIndex(x => x.user); if (at < 0) at = lib.length; }
+      lib.splice(at, 0, s);
+    } else lib.push(s);
+    predecode(s);
+    const keep = cur(); rebuildQueue(keep || s); cards.forEach(el => el.remove()); cards.clear(); renderStack(true); showSong(0);
+  }
+  await refreshOfflineIds(); renderList(); renderManage();
+  if (s && !s.user && navigator.onLine && !offlineIds.has(s.id)) syncOffline(false);
+  toast(s ? 'Restored “' + s.title + '”' : 'That song is no longer in the library');
+}
+
+// ---------- manage sheet ----------
+const manage = $('#manage');
+function openManage() { sheet.hidden = true; manage.hidden = false; renderManage(); refreshOfflineIds(); }
+$('#c-manage').onclick = openManage;
+$('#manage-close').onclick = () => { manage.hidden = true; };
+manage.addEventListener('click', e => { if (e.target === manage) manage.hidden = true; });
+$('#m-sync').onclick = () => syncOffline(true);
+$('#btn-sync').onclick = () => { if (!syncing) syncOffline(true); };
+$('#m-clear').onclick = async () => {
+  if (!confirm('Clear the offline copies saved on this phone? Your songs stay in the library and can be synced again when you have signal.')) return;
+  for (const name of [AUDIO_CACHE, LEGACY_MUSIC]) { try { await caches.delete(name); } catch (e) {} }
+  lib.forEach(s => { if (s.playUrl) { try { URL.revokeObjectURL(s.playUrl); } catch (e) {} s.playUrl = null; } });
+  await refreshOfflineIds(); toast(navigator.onLine ? 'Offline copies cleared' : 'Offline copies cleared. Songs won’t play until you sync again.');
+};
+const esc = t => String(t || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+async function storageText() {
+  let bytes = 0;
+  try { for (const name of [AUDIO_CACHE, LEGACY_MUSIC]) { if (!(await caches.has(name))) continue; const c = await caches.open(name); for (const k of await c.keys()) { const r = await c.match(k); if (r) bytes += +(r.headers.get('Content-Length') || 0) || (await r.clone().blob()).size; } } } catch (e) {}
+  try { for (const r of await dbAll()) bytes += (r.blob && r.blob.size || 0) + (r.cover && r.cover.size || 0); } catch (e) {}
+  let extra = '';
+  try { if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); if (e.quota) extra = ' · ' + (e.quota / 1e9).toFixed(1) + ' GB available'; } } catch (e) {}
+  return (bytes / 1e6).toFixed(1) + ' MB' + extra;
+}
+async function renderManage() {
+  if (!manage || manage.hidden) return;
+  const all = bundledActive(), miss = missingOffline().length, userN = lib.filter(s => s.user).length;
+  $('#m-off').textContent = (all.length - miss) + ' of ' + all.length + ' songs saved on this phone' + (userN ? ' (+' + userN + ' added with ＋)' : '') + (miss ? ' · ' + miss + ' to sync' : ' · ready for no signal');
+  $('#m-sync').textContent = miss ? 'Sync ' + miss : 'Check';
+  storageText().then(t => { $('#m-store').textContent = t; });
+  const ul = $('#m-list'); ul.innerHTML = '';
+  $('#m-count').textContent = '(' + lib.length + ')';
+  for (const s of lib) {
+    const li = document.createElement('li'); li.dataset.id = s.id;
+    li.innerHTML = '<img alt="" src="' + esc(s.cover || '') + '"><div class="lt"><b></b><span></span></div><button class="ldl" aria-label="Remove ' + esc(s.title) + '">' + trashSvg + '</button>';
+    li.querySelector('b').textContent = s.title;
+    li.querySelector('span').textContent = (offlineIds.has(s.id) ? '↓ Saved offline · ' : (s.pending ? '' : 'Not saved offline · ')) + (s.duration ? fmt(s.duration) : '') + (s.user ? ' · added with ＋' : '');
+    ul.appendChild(li);
+  }
+  const rem = [];
+  for (const id of deletedIds) {
+    if (id.startsWith('u')) continue;
+    const c = catalog.find(x => x.id === id), info = removedInfo[id] || {};
+    if (c || info.title) rem.push({ id, title: (c && c.title) || info.title, cover: (c && c.cover) || info.cover || '', gone: !c });
+  }
+  for (const r of await rmAll()) if (deletedIds.includes(r.id)) rem.push({ id: r.id, title: r.title, cover: r.cover ? URL.createObjectURL(r.cover) : '', user: true });
+  const rl = $('#m-removed'); rl.innerHTML = '';
+  $('#m-rcount').textContent = rem.length ? '(' + rem.length + ')' : '';
+  $('#m-rnone').hidden = !!rem.length;
+  for (const r of rem) {
+    const li = document.createElement('li'); li.dataset.id = r.id;
+    li.innerHTML = '<img alt="" src="' + esc(r.cover) + '"><div class="lt"><b></b><span>' + (r.gone ? 'No longer published' : r.user ? 'Added with ＋' : 'Removed from this phone') + '</span></div><button class="lrs">Restore</button>';
+    li.querySelector('b').textContent = r.title;
+    rl.appendChild(li);
+  }
+}
+$('#m-list').addEventListener('click', e => { const li = e.target.closest('li[data-id]'); if (!li || !e.target.closest('.ldl')) return; const s = lib.find(x => x.id === li.dataset.id); if (s) removeSong(s); });
+$('#m-removed').addEventListener('click', e => { const li = e.target.closest('li[data-id]'); if (!li || !e.target.closest('.lrs')) return; restoreSong(li.dataset.id); });
+
+function setupOfflineUI() {
+  updateSyncPill();
+  window.addEventListener('online', () => { updateSyncPill(); refreshCatalog().then(() => refreshOfflineIds()); });
+  window.addEventListener('offline', updateSyncPill);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && navigator.onLine) refreshCatalog().then(() => refreshOfflineIds()); });
+  au.addEventListener('playing', () => { setTimeout(refreshOfflineIds, 4000); });   // the service worker saves songs as they play
+  if (navigator.onLine) refreshCatalog().then(() => refreshOfflineIds());
+}
+
 async function init() {
-  lib = (window.SONGS || []).map((s, i) => ({ id: 'b:' + (s.file || s.title), title: s.title || (s.file || '').split('/').pop().replace(/\.[^.]+$/, ''), artist: s.artist || 'Odisus', style: s.style || '', cover: s.cover || '', color: s.color || '',
-    duration: s.duration || 0, peaks: s.peaks || null, url: s.file || '', pending: !s.file, suno: s.suno, _titleSet: !!s.title, _artistSet: !!s.artist, featured: !!s.featured }));
+  catalog = ((await fetchCatalog()) || []).map(bundledSong);
+  lib = catalog.filter(s => !deletedIds.includes(s.id)).map(s => Object.assign({}, s));
   try { (await dbAll()).sort((a, b) => a.added - b.added).forEach(r => {
     const s = fromRecord(r), dup = lib.findIndex(x => x.pending && x.title.toLowerCase() === r.title.toLowerCase());
     if (dup >= 0) { s.color = lib[dup].color || s.color; lib[dup] = s; } else lib.push(s);
   }); } catch (e) { console.warn('IndexedDB unavailable', e); }
   lib.forEach(predecode);
+  await refreshOfflineIds();
   layout();
   const last = lib.find(s => s.id === st.last && !s.pending) || lib.find(s => s.featured && !s.pending) || lib.find(s => !s.pending) || lib[0];
   rebuildQueue(last); renderStack(true); syncModes(); showSong(0); loadCur(); syncPlay();
   lib.filter(s => !s.user && s.url && (!s.cover || !s.color || !s._titleSet)).forEach(enrichBundled);
+  setupOfflineUI();
   // entrance: cards fly in from the back
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) cards.forEach((el, v) => { const k = v - pos; place(el, VISIBLE, 0); el.getBoundingClientRect(); setTimeout(() => place(el, k, .9), 60 + k * 45); });
 }
-window.SS = { get lib() { return lib; }, get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, au, readID3, dominantColor, addFiles, go, pick, play, pause };
+window.SS = { get deletedIds() { return deletedIds; }, get offlineIds() { return offlineIds; }, get catalog() { return catalog; }, syncOffline, removeSong, restoreSong, refreshCatalog, get lib() { return lib; }, get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, au, readID3, dominantColor, addFiles, go, pick, play, pause };
 init();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('controllerchange', () => { const s = cur(); if (au.paused && s && s.id === loadedId && !s.user) { const t = au.currentTime; au.src = bust(s.url); if (t) au.addEventListener('loadedmetadata', () => { au.currentTime = t; }, { once: true }); } });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { const s = cur(); if (au.paused && s && s.id === loadedId && !s.user) { const t = au.currentTime; au.src = bust(s.playUrl || s.url); if (t) au.addEventListener('loadedmetadata', () => { au.currentTime = t; }, { once: true }); } });
 }
 })();

@@ -20,7 +20,9 @@
   <header>
     <div class="topbar">
       <button class="ic" id="btn-search" aria-label="Search songs"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
-      <div class="brand">SOUNDSTACK</div>
+      <div class="topmid"><div class="brand">SOUNDSTACK</div>
+        <button id="btn-sync" class="syncpill" aria-label="Offline sync"><span class="sd"></span><span id="sync-t">Checking offline…</span><i id="sync-bar"></i></button>
+      </div>
       <button class="ic" id="btn-add" aria-label="Add songs"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     </div>
     <div id="info">
@@ -54,6 +56,7 @@
     <div class="sheet-head"><h2 id="sheet-h">Library</h2><button class="ic" id="sheet-close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div id="search-row"><input id="q" type="search" placeholder="Search songs, styles…" autocomplete="off"></div>
     <div class="chips" id="chips">
+      <button class="chip" id="c-manage">⚙ Manage &amp; offline</button>
       <button class="chip" id="c-shuffle">Shuffle</button>
       <button class="chip" id="c-repeat">Repeat: All</button>
       <button class="chip" id="c-favs">♥ Favorites only</button>
@@ -64,6 +67,24 @@
   </div>
 </div>
 <input type="file" id="file" accept="audio/*,.mp3,.m4a,.wav" multiple hidden>
+<div id="manage" class="sheet" hidden>
+  <div class="sheet-card">
+    <div class="grab"></div>
+    <div class="sheet-head"><h2>Manage &amp; offline</h2><button class="ic" id="manage-close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="mscroll">
+      <div class="mcard">
+        <div class="mrow"><div><b>Offline songs</b><span id="m-off">…</span></div><button class="mbtn" id="m-sync">Sync</button></div>
+        <div class="mprog"><i id="m-bar"></i></div>
+        <div class="mrow"><div><b>Storage used on this phone</b><span id="m-store">…</span></div><button class="mbtn ghost" id="m-clear">Clear offline copies</button></div>
+      </div>
+      <h3 class="mh">Songs on this phone <span id="m-count"></span></h3>
+      <ul id="m-list" class="mlist"></ul>
+      <h3 class="mh">Removed songs <span id="m-rcount"></span></h3>
+      <p class="help" id="m-rnone">Nothing removed. Tap the trash on a song above to remove it from this phone.</p>
+      <ul id="m-removed" class="mlist"></ul>
+    </div>
+  </div>
+</div>
 <div id="toast"></div>
 <audio id="au" preload="metadata" playsinline></audio>
 <script src="songs.js"></script>

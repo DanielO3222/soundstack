@@ -13,6 +13,15 @@ A 3D cover-stack music player for Odisus's own Suno songs. Mobile-first PWA: pla
 - Keeps playing with the screen locked; lock-screen and headphone controls show the title and cover art.
 - Works offline once opened (songs are saved the first time they play).
 
+## v1.1: offline sync, remove songs, publishing
+- **Offline sync pill** under SOUNDSTACK: tap it to save every song + cover into the `suno-audio-v1` cache ("Offline Ready (9/9)", or "Sync Offline (2 new)" when songs are missing). Shows progress while saving.
+- Offline playback uses two layers: saved songs play from a Blob URL (`URL.createObjectURL`), and `sw.js` answers `<audio>` Range requests from the cache with proper `206 Partial Content` responses.
+- **Remove:** trash icon on each song in ☰ Library or in ☰ Library → ⚙ Manage & offline. An Undo toast appears. Removed ids are kept in `localStorage` `deletedTrackIds`, and the song's MP3 + cover are deleted from the offline cache.
+- **Restore:** ☰ Library → ⚙ Manage & offline → Removed songs. That sheet also shows storage used and has Clear offline copies.
+- The song list comes from `tracks.json` (network first, cached copy when offline; `songs.js` is the fallback).
+- Publish songs with `/workspace/shared-music/publish_song.py` (see `/workspace/shared-music/README.md`).
+- Test offline/remove: `python tests/test_offline.py` (serves its own copy on port 8833).
+
 ## Adding songs
 **On the phone (no help needed):** download the song from Suno as MP3 (⋯ → Download → MP3), open SoundStack, tap **＋** (top right) and pick the file. The title, artist and cover art are read from the MP3, the glow color comes from the cover, and the song stays on that phone (IndexedDB) even offline. Remove one in ☰ Library with the ×.
 
