@@ -165,3 +165,28 @@ header { position: relative; z-index: 3; text-align: center; padding: 0 16px; }
 #toast { display: flex; align-items: center; gap: 14px; white-space: nowrap; max-width: 92%; }
 #toast span, #toast { overflow: hidden; text-overflow: ellipsis; }
 #toast button { pointer-events: auto; color: #ffd166; font-weight: 750; padding: 4px 2px; }
+
+/* ---- v1.2: vibe pills, sleep timer, manage settings ---- */
+.vibes { position: relative; z-index: 3; display: flex; gap: 7px; overflow-x: auto; padding: 8px 16px 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.vibes::-webkit-scrollbar { display: none; }
+.vpill { flex: none; height: 28px; padding: 0 12px; border-radius: 14px; font-size: 12.5px; font-weight: 620; color: rgba(255,255,255,.72); background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.1); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); white-space: nowrap; transition: background .2s, color .2s; }
+.vpill.on { color: #0b0b10; background: rgba(255,255,255,.92); border-color: transparent; }
+.vpill.fav.on { color: #fff; background: #ff4d6d; }
+.vpill:active { transform: scale(.95); }
+#btn-sleep { position: relative; }
+#btn-sleep.on { color: #fff; }
+#sleep-badge { position: absolute; top: 30px; left: 50%; transform: translateX(-50%); font-size: 10px; font-weight: 700; white-space: nowrap; padding: 1px 6px; border-radius: 8px; background: rgba(255,255,255,.16); color: #fff; letter-spacing: .01em; }
+#sleep-badge[hidden] { display: none; }
+.mrow.col { flex-direction: column; align-items: stretch; }
+.segs { display: flex; gap: 6px; margin-top: 8px; }
+.segs button { flex: 1; height: 32px; border-radius: 16px; font-size: 13px; font-weight: 650; background: rgba(255,255,255,.08); color: rgba(255,255,255,.75); }
+.segs button.on { background: rgba(255,255,255,.92); color: #0b0b10; }
+.vchips { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 10px; }
+.vchip { height: 26px; padding: 0 10px; border-radius: 13px; font-size: 12px; font-weight: 620; background: rgba(255,255,255,.08); color: rgba(255,255,255,.7); border: 1px solid rgba(255,255,255,.1); }
+.vchip.on { background: color-mix(in srgb, var(--accent) 60%, #fff); color: #0b0b10; border-color: transparent; }
+.mlist li.vwrap { flex-wrap: wrap; }
+.mlist .vtags { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 0 4px 52px; }
+.mlist .vtags .vchip { height: 24px; font-size: 11.5px; }
+#sleepsheet .segs { flex-wrap: wrap; }
+#sleepsheet .segs button { flex: 1 1 28%; height: 40px; }
+.sheet-card.small { padding-bottom: calc(var(--safe-b) + 20px); }

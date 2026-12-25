@@ -1,5 +1,5 @@
-// SoundStack service worker v1.1 — app shell offline + offline songs with iOS-safe Range (206) responses.
-const VERSION = 'ss-v1.1.0';
+// SoundStack service worker v1.2 — app shell offline + offline songs with iOS-safe Range (206) responses.
+const VERSION = 'ss-v1.2.0';
 const SHELL_CACHE = 'ss-shell-' + VERSION;
 const AUDIO_CACHE = 'suno-audio-v1';          // MP3s + covers saved for offline (kept across app updates)
 const LEGACY_MUSIC = 'ss-music-1';            // songs cached by v1.0.0 (still readable)
@@ -100,7 +100,7 @@ self.addEventListener('fetch', e => {
   const req = e.request, u = new URL(req.url);
   if (req.method !== 'GET' || u.origin !== location.origin) return;
   const url = u.origin + u.pathname;
-  if (/\/songs\/[^/]+\.(mp3|m4a|wav|aac|ogg)$/i.test(u.pathname)) { e.respondWith(songResponse(e, url).catch(() => new Response('', { status: 504 }))); return; }
+  if (/\/songs\/[^/]+\.(mp3|m4a|wav|aac|ogg|flac)$/i.test(u.pathname)) { e.respondWith(songResponse(e, url).catch(() => new Response('', { status: 504 }))); return; }
   if (/\/covers\/[^/]+\.(jpe?g|png|webp)$/i.test(u.pathname)) { e.respondWith(coverResponse(req, url)); return; }
   if (/\/tracks\.json$/i.test(u.pathname)) { e.respondWith(tracksResponse(req)); return; }
   e.respondWith(shellResponse(req));

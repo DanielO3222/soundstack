@@ -35,3 +35,12 @@ python3 tools_build_songs.py /workspace/shared-music keep-the-beat abundance lig
 `app.js` (stack, player, ID3v2 reader for title/artist/APIC cover, IndexedDB, Media Session), `style.css`, `songs.js` (song list with precomputed waveform peaks), `sw.js` (network-first shell, songs cached at runtime with Range support).
 
 Test: serve the folder with Range support, then `python tests/test.py http://127.0.0.1:8822/` (Playwright + headless Chrome at 390×844).
+
+## v1.2: vibe playlists, sleep timer, crossfade
+- **Vibe pills** under the title: All, ♥ Favorites, Driving, Heavy, Chill, Dark, plus any custom vibes. The selected pill filters the stack, Next/Prev, Shuffle and Pick for me. An empty playlist shows a message instead of falling back to All.
+- Default vibes live in `tracks.json` (`vibes` per track). Tags changed on the phone are saved in `localStorage` (`ss-vibes-v1`) and win over `tracks.json`. Custom vibes are saved in `ss-custom-vibes`.
+- Tag songs in ☰ Library → ⚙ Manage & offline: each song has vibe toggles, and **＋ New vibe** adds a playlist.
+- **Sleep timer** (moon button): Off, 15, 30, 45, 60 min, End of song. A countdown badge shows while it runs. In the last ~5 s the volume fades out where the browser allows it (iPhone volume is hardware-only, so there it just pauses), then playback pauses and the volume is reset.
+- **Crossfade** (Manage & offline): Off / 2s / 3s (default) / 5s. It uses two `<audio>` decks and only runs while the app is in the foreground and the browser allows volume changes. In the background, or on iPhone where volume can't be changed by the page, the next song is preloaded about 10 s before the end and starts on the other deck as soon as the current one ends. Playback stays on native `<audio>` with no Web Audio processing.
+- Audio quality: `publish_song.py` copies MP3/WAV/FLAC/M4A/OGG bit-for-bit and never re-encodes. Manage & offline shows "Original full-quality audio · No compression" with the current song's size and approximate bitrate.
+- Test: `python tests/test_v12.py`

@@ -31,12 +31,14 @@
     </div>
     <div id="badge" class="badge"><span class="eq"><i></i><i></i><i></i></span><span id="badge-t">Now playing</span></div>
   </header>
+  <div id="vibes" class="vibes" aria-label="Playlists"></div>
   <main id="stage"><div id="glow"></div><div id="float"><div id="stack"></div></div><div id="empty" hidden>No songs here yet.<br>Tap ＋ to add songs from your phone.</div></main>
   <section id="controls">
     <button class="ic sm" id="btn-shuffle" aria-label="Shuffle"><svg viewBox="0 0 24 24"><path d="M4 7h3.5c4 0 5 10 9 10H20M17 14l3 3-3 3M4 17h3.5c1.4 0 2.4-1.2 3.3-2.8M13.2 9.8C14.1 8.2 15.1 7 16.5 7H20M17 4l3 3-3 3"/></svg></button>
     <button class="ic md" id="btn-prev" aria-label="Previous"><svg viewBox="0 0 24 24" class="fill"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg></button>
     <button id="btn-play" aria-label="Play"><svg viewBox="0 0 24 24" class="fill"><path id="play-path" d="M8 5v14l11-7z"/></svg></button>
     <button class="ic md" id="btn-next" aria-label="Next"><svg viewBox="0 0 24 24" class="fill"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg></button>
+    <button class="ic sm" id="btn-sleep" aria-label="Sleep timer"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><span id="sleep-badge" hidden></span></button>
     <button class="ic sm" id="btn-repeat" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M5 11V9a2 2 0 0 1 2-2h11M15 4l3 3-3 3M19 13v2a2 2 0 0 1-2 2H6M9 20l-3-3 3-3"/></svg><b id="rep1">1</b></button>
   </section>
   <section id="scrub">
@@ -77,6 +79,14 @@
         <div class="mprog"><i id="m-bar"></i></div>
         <div class="mrow"><div><b>Storage used on this phone</b><span id="m-store">…</span></div><button class="mbtn ghost" id="m-clear">Clear offline copies</button></div>
       </div>
+      <div class="mcard">
+        <div class="mrow col"><div><b>Crossfade</b><span id="m-xf-note">Blends the end of a song into the next while the app is open. In the background on iPhone it switches straight to the next song with no gap.</span></div>
+          <div class="segs" id="m-xf"><button data-xf="0">Off</button><button data-xf="2">2s</button><button data-xf="3">3s</button><button data-xf="5">5s</button></div></div>
+        <div class="mrow"><div><b>Audio quality</b><span id="m-quality">Original full-quality audio · No compression</span></div></div>
+      </div>
+      <h3 class="mh">Vibe playlists</h3>
+      <div class="mcard"><div class="mrow"><div><b>Add a vibe</b><span>Make your own playlist name, then tag songs below.</span></div><button class="mbtn" id="m-addvibe">＋ New vibe</button></div>
+        <div class="vchips" id="m-vibes"></div></div>
       <h3 class="mh">Songs on this phone <span id="m-count"></span></h3>
       <ul id="m-list" class="mlist"></ul>
       <h3 class="mh">Removed songs <span id="m-rcount"></span></h3>
@@ -85,8 +95,17 @@
     </div>
   </div>
 </div>
+<div id="sleepsheet" class="sheet" hidden>
+  <div class="sheet-card small">
+    <div class="grab"></div>
+    <div class="sheet-head"><h2>Sleep timer</h2><button class="ic" id="sleep-close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <p class="help" id="sleep-status">Music fades out gently and pauses when the timer ends.</p>
+    <div class="segs" id="sleep-opts"><button data-sleep="0">Off</button><button data-sleep="15">15 min</button><button data-sleep="30">30 min</button><button data-sleep="45">45 min</button><button data-sleep="60">60 min</button><button data-sleep="end">End of song</button></div>
+  </div>
+</div>
 <div id="toast"></div>
 <audio id="au" preload="metadata" playsinline></audio>
+<audio id="au2" preload="auto" playsinline></audio>
 <script src="songs.js"></script>
 <script src="app.js"></script>
 </body>
