@@ -1,7 +1,7 @@
 {
  "app": "SoundStack",
- "version": 24,
- "updated": "2026-12-26T15:29:10Z",
+ "version": 25,
+ "updated": "2026-12-26T15:37:51Z",
  "tracks": [
   {
    "id": "keep-the-beat",
@@ -1577,7 +1577,7 @@
    "artist": "Odisus",
    "style": "Metalcore",
    "cover": "covers/crown-of-ash-and-bone.jpg",
-   "color": "#d08050",
+   "color": "#7f3715",
    "duration": 324.5,
    "peaks": [
     0.13,
