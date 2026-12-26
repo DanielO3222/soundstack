@@ -1,7 +1,7 @@
 {
  "app": "SoundStack",
- "version": 23,
- "updated": "2026-12-26T15:27:05Z",
+ "version": 24,
+ "updated": "2026-12-26T15:29:10Z",
  "tracks": [
   {
    "id": "keep-the-beat",
@@ -1465,7 +1465,7 @@
    "artist": "Odisus",
    "style": "Groove Metal · Metalcore",
    "cover": "covers/i-stay-in-the-fire.jpg",
-   "color": "#946a50",
+   "color": "#8e380c",
    "duration": 342.7,
    "peaks": [
     0.08,
