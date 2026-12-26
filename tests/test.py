@@ -40,6 +40,9 @@ with sync_playwright() as p:
     check(acc0 != acc1, f"background glow color changes {acc0} -> {acc1}")
     check(tf0 == tf1, "new front card settles exactly in the front slot")
     check(not pg.evaluate("() => SS.au.paused") and pg.evaluate("() => SS.au.src.includes(SS.cur().url.split('/').pop())"), "the next song plays")
+    # v1.3.1: a song with a music video opens in Video view; flip to Cases to test browsing
+    if pg.evaluate("() => !document.querySelector('#mv-toggle').hidden && document.body.classList.contains('mv-on')"):
+        pg.click('#mv-toggle button[data-mv="cases"]'); pg.wait_for_timeout(600)
     # swipe on the stack (v1.3: swiping browses the cases; the playing song keeps playing)
     tA = pg.evaluate("() => SS.cur().title")
     pg.mouse.move(150, 380); pg.mouse.down(); pg.mouse.move(110, 430, steps=6); pg.mouse.move(80, 470, steps=6); pg.mouse.up(); pg.wait_for_timeout(900)

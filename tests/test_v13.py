@@ -22,6 +22,9 @@ with sync_playwright() as p:
     check(hdr["brandLeft"] and hdr["btns"] == ["btn-sync", "btn-add", "btn-lib"] and not hdr["pill"] and not hdr["titleInHeader"], f"header: wordmark left, round Sync/+/Library buttons right, no stacked pill, title moved to bottom {hdr}")
     pg.screenshot(path=f"{SHOTS}/home.png")
     pg.click("#btn-play"); pg.wait_for_timeout(1500)
+    # v1.3.1: Light Goes Dark (the featured first song) now opens in its music-video view; flip to Cases to test browsing
+    if pg.evaluate("() => !document.querySelector('#mv-toggle').hidden && document.body.classList.contains('mv-on')"):
+        pg.click('#mv-toggle button[data-mv="cases"]'); pg.wait_for_timeout(600)
     s0 = pg.evaluate(ST); check(not s0["paused"] and s0["playing"] == s0["front"], f"playing {s0['playing']}")
     # slide UP (vertical) twice
     swipe(pg, 200, 420, 200, 300); swipe(pg, 200, 420, 200, 300)

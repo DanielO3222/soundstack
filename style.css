@@ -261,3 +261,43 @@ header { padding: 0 14px 0 20px; }
 
 /* v1.3: while browsing, lift the stack so the browse bar sits below the front case instead of covering its art */
 #stack.browsing { transform: translateY(calc(var(--W) * -0.30)); }
+
+/* ---- v1.3.1: music-video theater backdrop + Video / Cases toggle + MV badges ---- */
+#theater { position: fixed; inset: 0; z-index: 0; background: #000; opacity: 0; visibility: hidden; transition: opacity .45s ease, visibility 0s linear .45s; pointer-events: none; }
+#theater.on { opacity: 1; visibility: visible; transition: opacity .45s ease; }
+#theater video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 40%; background: #000; }
+.mv-scrim { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(4,4,8,.72) 0%, rgba(4,4,8,.38) 11%, rgba(4,4,8,.06) 24%, rgba(4,4,8,0) 40%, rgba(4,4,8,.10) 56%, rgba(4,4,8,.55) 72%, rgba(4,4,8,.86) 86%, rgba(4,4,8,.94) 100%); }
+#bg { z-index: -1; }
+body.mv-on #float, body.mv-on #glow { opacity: 0; transition: opacity .35s ease; pointer-events: none; }
+#float, #glow { transition: opacity .35s ease; }
+body.mv-on #stage { pointer-events: none; }
+body.mv-on #browse { display: none; }
+body.mv-on #now #title, body.mv-on #now #meta, body.mv-on .times { text-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 14px rgba(0,0,0,.6); }
+body.mv-on .brand { opacity: .85; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+body.mv-on .ic.tb { background: rgba(10,10,14,.42); }
+.mv-toggle { position: relative; z-index: 4; align-self: center; display: inline-flex; gap: 2px; margin: 2px auto 0; padding: 3px; border-radius: 18px; background: rgba(12,12,18,.55); border: 1px solid rgba(255,255,255,.16); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 6px 20px rgba(0,0,0,.3); }
+.mv-toggle[hidden] { display: none; }
+.mv-toggle button { height: 28px; padding: 0 12px; border-radius: 14px; display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 680; color: rgba(255,255,255,.72); transition: background .2s, color .2s; }
+.mv-toggle button svg { width: 14px; height: 14px; }
+.mv-toggle button.on { background: rgba(255,255,255,.92); color: #0b0b10; }
+.mv-toggle button:active { transform: scale(.95); }
+.mvb { display: inline-block; margin-left: 6px; padding: 1px 5px 0; height: 15px; line-height: 14px; border-radius: 4px; font-size: 9.5px; font-weight: 800; letter-spacing: .08em; vertical-align: 1px; color: #fff; background: color-mix(in srgb, var(--accent) 55%, rgba(255,255,255,.12)); border: 1px solid rgba(255,255,255,.35); font-style: normal; }
+.mvb[hidden] { display: none; }
+#badge .mvb { margin-left: 2px; height: 14px; line-height: 13px; }
+#list .lt b .mvb { vertical-align: 2px; }
+
+/* ---- v1.3.1: title on the front CD case + compact browse actions on the right ---- */
+#stack.browsing { transform: none; }   /* no more lift: the bottom BROWSING bar is gone */
+/* v1.3.1: song title printed on the cover insert, UNDER the clear plastic gloss (.case-cap sits before .gloss in the DOM) */
+.case-cap { position: absolute; left: 6.2%; right: 2.2%; bottom: 2.2%; padding: 32% 6% calc(var(--W) * .25) 5.5%; border-radius: 0 0 1px 1px; pointer-events: none; opacity: 0; transition: opacity .25s ease; background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.30) 42%, rgba(0,0,0,.70) 100%); color: #fff; text-align: left; }
+.case.front .case-cap { opacity: 1; }
+.case-cap b { display: block; font-size: calc(var(--W) * .074); line-height: 1.12; font-weight: 760; letter-spacing: .004em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0,0,0,.65); }
+.case-cap span { display: block; margin-top: 2px; font-size: calc(var(--W) * .046); line-height: 1.2; font-weight: 560; letter-spacing: .06em; text-transform: uppercase; color: rgba(255,255,255,.82); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+#browse { left: auto; right: 12px; bottom: auto; top: 50%; transform: translateY(-50%); width: auto; display: block; }
+#browse .br-card { flex-direction: column; align-items: stretch; gap: 8px; padding: 0; background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+#browse .br-txt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#browse .br-acts { flex-direction: column; align-items: flex-end; gap: 8px; }
+#browse .br-acts button { height: 38px; min-width: 38px; padding: 0 13px; border-radius: 19px; justify-content: center; background: rgba(16,16,22,.62); border: 1px solid rgba(255,255,255,.16); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+#browse #br-play { background: rgba(255,255,255,.94); color: #0b0b10; border-color: rgba(255,255,255,.9); }
+#browse #br-back { width: 34px; height: 34px; min-width: 34px; border-radius: 17px; padding: 0; align-self: flex-end; margin-right: 2px; }
+#browse #br-back svg { width: 15px; height: 15px; }

@@ -29,7 +29,7 @@ let playPos = 0;       // unbounded PLAYBACK position; playing song = queue[mod(
 let busy = false, picking = false, userPaused = true;
 const mod = (v, n) => ((v % n) + n) % n;
 const cur = () => queue.length ? lib[queue[mod(playPos, queue.length)]] : null;   // the song that is playing / loaded
-const front = () => queue.length ? lib[queue[mod(pos, queue.length)]] : null;     // the CD case in front of the stack
+const front = () => queue.length ? lib[queue[mod(Math.round(pos), queue.length)]] : null;     // the CD case in front of the stack
 
 // ---------- ID3v2 reader (title, artist, genre, embedded cover) ----------
 function dec(bytes, enc) {
@@ -190,13 +190,15 @@ let playingSong = null;   // remembered across queue rebuilds
 const cards = new Map();   // virtual index -> element
 let geo = {};
 function layout() {
-  const w = stage.clientWidth, h = stage.clientHeight, W = Math.round(clamp(Math.min(w * .53, h * .52), 120, 240));
+  const w = stage.clientWidth, h = stage.clientHeight, W = Math.round(clamp(Math.min(w * .66, h * .60), 140, 300));   // v1.3.1: bigger cases (lots of free space on the side)
   document.documentElement.style.setProperty('--W', W + 'px'); document.documentElement.style.setProperty('--T', Math.round(W * .075) + 'px');
-  geo = { W, x0: w * .12, y0: h - W - h * .05, dx: W * .15, dy: W * .19, dz: W * .24 };
+  geo = { W, x0: w * .07, y0: h - W - h * .05, dx: W * .15, dy: W * .19, dz: W * .24 };
 }
 function slotTf(k) {
   const g = geo; let x, y, z, o = 1, rz = 0;
-  if (k < 0) { x = g.x0 - g.W * 1.35; y = g.y0 + g.W * .45; z = g.W * .35; o = 0; rz = -8; }
+  if (k < 0) { const u = Math.min(1, -k);   // v1.3.1: slide out continuously so dragging tracks the finger
+    const lx = g.x0 - g.W * 1.35, ly = g.y0 + g.W * .45, lz = g.W * .35, fx = g.x0, fy = g.y0, fz = g.W * .1;
+    x = fx + (lx - fx) * u; y = fy + (ly - fy) * u; z = fz + (lz - fz) * u; o = 1 - u; rz = -8 * u; }
   else { x = g.x0 + k * g.dx + (k > 0 ? g.dx * 1.1 : 0); y = g.y0 - k * g.dy - (k > 0 ? g.dy * .9 : 0); z = -k * g.dz - (k > 0 ? g.dz * 1.2 : 0) + (k === 0 ? g.W * .1 : 0); o = k >= VISIBLE - 1 ? 0 : k > 10 ? 1 - (k - 10) / 5 : 1; }
   return { t: `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,${z.toFixed(1)}px) rotateY(34deg) rotateX(-4deg) rotateZ(${rz}deg)`, o, sh: k <= 0 ? 0 : Math.min(.6, .1 + k * .035) };
 }
@@ -205,30 +207,33 @@ function predecode(s) { if (!s.cover || decoded.has(s.cover)) return; const i = 
 function makeCard(song) {
   const reuse = pool.pop(); if (reuse) { setCardSong(reuse, song); return reuse; }
   const el = document.createElement('div'); el.className = 'case';
-  el.innerHTML = '<div class="f-back"></div><div class="f-left"></div><div class="f-right"></div><div class="f-top"></div><div class="f-bot"></div><div class="f-front"><img alt="" draggable="false"><div class="hinge"></div><div class="gloss"></div><div class="shade"></div></div>';
+  el.innerHTML = '<div class="f-back"></div><div class="f-left"></div><div class="f-right"></div><div class="f-top"></div><div class="f-bot"></div><div class="f-front"><img alt="" draggable="false"><div class="hinge"></div><div class="case-cap"><b></b><span></span></div><div class="gloss"></div><div class="shade"></div></div>';
   setCardSong(el, song); return el;
 }
 function setCardSong(el, song) {
   if (el._song === song) return; el._song = song;
   const img = el.querySelector('img'); img.src = song.cover || ''; el.style.setProperty('--sc', song.color || '#888'); el.dataset.title = song.title;
+  const cap = el.querySelector('.case-cap'); if (cap) { cap.querySelector('b').textContent = song.title || ''; cap.querySelector('span').textContent = [song.artist, song.duration ? fmt(song.duration) : ''].filter(Boolean).join('  ·  '); }
 }
-function place(el, k, dur) { const s = slotTf(k); el.style.setProperty('--d', dur + 's'); el.style.transform = s.t; el.style.opacity = s.o; el.style.setProperty('--sh', s.sh); el.style.zIndex = 100 - k; el.classList.toggle('front', k === 0); }
+function place(el, k, dur) { const s = slotTf(k); el.style.setProperty('--d', dur + 's'); el.style.transform = s.t; el.style.opacity = s.o; el.style.setProperty('--sh', s.sh); el.style.zIndex = Math.round(100 - k); el.classList.toggle('front', Math.abs(k) < .5); }
 function renderStack(instant, dur = .6) {
   const n = queue.length; $('#empty').hidden = !!n; if (!n) updateEmpty();
   if (!n) { cards.forEach(el => el.remove()); cards.clear(); return; }
-  const want = new Set(); for (let v = pos; v < pos + VISIBLE; v++) want.add(v);
+  const base = Math.floor(pos), want = new Set(); for (let v = base - 1; v < base + VISIBLE; v++) want.add(v);   // base-1: the case sliding out in front
   cards.forEach((el, v) => { if (!want.has(v)) {
     cards.delete(v); const k = v < pos ? -1 : VISIBLE;
     if (instant) { el.remove(); return; }
     place(el, k, dur); setTimeout(() => { el.remove(); if (pool.length < 8) pool.push(el); }, dur * 1000 + 60);
   } });
-  for (let v = pos; v < pos + VISIBLE; v++) {
+  for (let v = base - 1; v < base + VISIBLE; v++) {
     const song = lib[queue[mod(v, n)]]; let el = cards.get(v);
     if (!el) {
+      if (v < base && pos === base) continue;   // nothing sliding out when settled
       el = makeCard(song); cards.set(v, el); stackEl.appendChild(el);
-      if (!instant) { place(el, v === pos && !cards.has(v + 1) ? -1 : (v === pos ? -1 : VISIBLE), 0); el.getBoundingClientRect(); }
+      if (!instant) { place(el, v < pos && !cards.has(v + 1) ? -1 : (v <= pos ? -1 : VISIBLE), 0); el.getBoundingClientRect(); }
     } else setCardSong(el, song);
     place(el, v - pos, instant ? 0 : dur);
+    if (v < base && pos === base && instant) { el.remove(); cards.delete(v); }
   }
 }
 function step(dir, dur) { if (!queue.length) return; pos += dir; renderStack(false, dur); if (!picking) buzz(8); }
@@ -438,7 +443,7 @@ const browsingAway = () => { const f = front(), c = cur(); return !!(f && c && f
 // advance/rewind PLAYBACK by dir; the stack follows only if it was showing the playing song
 function stepPlay(dir) {
   if (!queue.length) return;
-  const follow = mod(pos, queue.length) === mod(playPos, queue.length);
+  const follow = mod(Math.round(pos), queue.length) === mod(playPos, queue.length);
   playPos += dir; playingSong = cur();
   if (follow) pos += dir;
   renderStack(false, .6); if (!picking) buzz(8);
@@ -470,7 +475,7 @@ function updateBrowse() {
 }
 function snapToPlaying() {
   if (!queue.length) return;
-  const n = queue.length, fwd = mod(playPos - pos, n), back = fwd - n;
+  pos = Math.round(pos); stopGlide(); const n = queue.length, fwd = mod(playPos - pos, n), back = fwd - n;
   const d = Math.abs(back) < fwd ? back : fwd;
   if (d) { pos += d; renderStack(false, .6); }
   updateBrowse();
@@ -504,24 +509,67 @@ $('#br-back').onclick = e => { e.stopPropagation(); snapToPlaying(); };
 $('#browse').addEventListener('pointerdown', e => e.stopPropagation());
 $('#info').addEventListener('click', () => snapToPlaying());
 
-// ---------- swipe on the stack ----------
-let sw = null;
-stage.addEventListener('pointerdown', e => { if (picking) return; sw = { x: e.clientX, y: e.clientY, t: performance.now() }; stackEl.classList.add('drag'); stage.setPointerCapture(e.pointerId); });
+// ---------- swipe on the stack (v1.3.1: fluid continuous drag + flick momentum, playback untouched) ----------
+let sw = null, glide = 0, glideTarget = null;
+const caseStep = () => Math.max(56, (geo.W || 180) * .42);   // finger px that moves the stack by one case
+function stopGlide() { if (glide) cancelAnimationFrame(glide); glide = 0; glideTarget = null; }
+function settleTo(target, dur) {
+  stopGlide();
+  const from = pos, dist = target - from; glideTarget = target;
+  if (Math.abs(dist) < 1e-3) { pos = target; glideTarget = null; renderStack(true); updateBrowse(); return; }
+  const t0 = performance.now(); dur = dur || Math.min(900, 320 + Math.abs(dist) * 90);
+  stackEl.classList.add('drag');   // we animate pos ourselves; no CSS easing on top
+  const tickG = now => {
+    const u = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - u, 3);
+    pos = from + dist * e; renderStack(true); updateBrowse();
+    if (u < 1) glide = requestAnimationFrame(tickG);
+    else { glide = 0; glideTarget = null; pos = target; stackEl.classList.remove('drag'); renderStack(true); updateBrowse(); buzz(6); }
+  };
+  glide = requestAnimationFrame(tickG);
+}
+stage.addEventListener('pointerdown', e => {
+  if (picking) return;
+  // catch a glide mid-flight
+  if (glide) { stopGlide(); }
+  sw = { x: e.clientX, y: e.clientY, t: performance.now(), pos0: pos, moved: false, hist: [{ p: pos, t: performance.now() }] };
+  stage.setPointerCapture(e.pointerId);
+});
 stage.addEventListener('pointermove', e => {
   if (!sw) return; const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
   sw.dx = dx; sw.dy = dy;
-  // follow the finger: vertical slides move the stack up/down, diagonal slides keep the old feel
-  if (Math.abs(dy) > Math.abs(dx)) stackEl.style.transform = `translate3d(0, ${(dy * .35).toFixed(1)}px, 0)`;
-  else { const d = (-dx + dy) / 2; stackEl.style.transform = `translate3d(${(-d * .35).toFixed(1)}px, ${(d * .45).toFixed(1)}px, 0)`; }
+  if (!sw.moved && Math.hypot(dx, dy) < 8) return;
+  if (!sw.moved) { sw.moved = true; stackEl.classList.add('drag'); }
+  // vertical drags follow the finger 1:1; diagonal drags keep the old up-left = next direction
+  const d = Math.abs(dy) >= Math.abs(dx) ? -dy : (-dx + dy) / 2 * 1.2;
+  pos = sw.pos0 + d / caseStep();
+  const now = performance.now(); sw.hist.push({ p: pos, t: now }); while (sw.hist.length > 2 && now - sw.hist[0].t > 120) sw.hist.shift();
+  renderStack(true); updateBrowse();
 });
 const swEnd = e => {
-  if (!sw) return; const dx = e.clientX - sw.x, dy = e.clientY - sw.y, dist = Math.hypot(dx, dy), d = -dx + dy; sw = null;
-  stackEl.classList.remove('drag'); stackEl.style.transform = '';
-  if (dist < 10) { const hit = document.elementFromPoint(e.clientX, e.clientY); const t = hit && hit.closest && hit.closest('.case');  ; /* pointer capture retargets e.target to the stage */ if (t && t.classList.contains('front')) { if (browsingAway()) playBrowsed(); else toggle(); } return; }
-  // vertical slide up = next case, slide down = previous case; diagonal keeps the old direction
-  if (Math.abs(dy) > Math.abs(dx) * 2.2) { if (Math.abs(dy) > 30) browse(dy < 0 ? 1 : -1); return; }
-  if (Math.abs(d) > 40) browse(d > 0 ? 1 : -1);
+  if (!sw) return; const s = sw; sw = null;
+  const dx = e.clientX - s.x, dy = e.clientY - s.y, dist = Math.hypot(dx, dy);
+  if (!s.moved || dist < 10) {
+    stackEl.classList.remove('drag');
+    if (Math.abs(pos - Math.round(pos)) > 1e-3) settleTo(Math.round(pos), 260);
+    const hit = document.elementFromPoint(e.clientX, e.clientY); const t = hit && hit.closest && hit.closest('.case');  /* pointer capture retargets e.target to the stage */
+    if (t && t.classList.contains('front')) { if (browsingAway()) playBrowsed(); else toggle(); }
+    return;
+  }
+  const now = performance.now(), h0 = s.hist[0], dt = Math.max(1, now - h0.t);
+  let v = (pos - h0.p) / dt * 1000;   // cases per second
+  if (now - s.hist[s.hist.length - 1].t > 90) v = 0;   // finger paused before lifting: no flick
+  v = clamp(v, -14, 14);
+  let target;
+  if (Math.abs(v) > 1.6) {   // flick: glide with momentum, then settle on the nearest case
+    const projected = pos + v * 0.28;
+    target = v > 0 ? Math.ceil(projected - .15) : Math.floor(projected + .15);
+    if (v > 0) target = Math.max(target, Math.ceil(pos - 1e-6)); else target = Math.min(target, Math.floor(pos + 1e-6));
+  } else target = Math.round(pos);
+  const cases = Math.abs(target - pos);
+  settleTo(target, Math.abs(v) > 1.6 ? Math.min(1400, 380 + cases * 110) : 300);
 };
+stage.addEventListener('pointerup', swEnd); stage.addEventListener('pointercancel', e => { if (!sw) return; sw = null; settleTo(Math.round(pos), 280); });
+
 // mouse wheel / trackpad scroll flips through cases without changing playback
 let wheelAcc = 0, wheelT = 0;
 stage.addEventListener('wheel', e => {
@@ -579,7 +627,7 @@ function renderList() {
   for (const [s, i] of items) {
     const li = document.createElement('li'); li.dataset.i = i; if (cur() === s) li.classList.add('cur');
     li.innerHTML = `<img alt="" src="${s.cover || ''}"><div class="lt"><b></b><span></span></div><button class="lh${st.favs.includes(s.id) ? ' on' : ''}" aria-label="Favorite">${heartSvg}</button><button class="ldl" aria-label="Remove song" title="Remove">${trashSvg}</button>`;
-    li.querySelector('b').textContent = s.title; li.querySelector('span').textContent = [s.duration ? fmt(s.duration) : '', s.pending ? 'MP3 not added yet' : s.style].filter(Boolean).join(' · ');
+    li.querySelector('b').textContent = s.title; if (s.video) { const m = document.createElement('i'); m.className = 'mvb'; m.textContent = 'MV'; m.title = 'Music video'; li.querySelector('b').appendChild(m); } li.querySelector('span').textContent = [s.duration ? fmt(s.duration) : '', s.pending ? 'MP3 not added yet' : s.style].filter(Boolean).join(' · ');
     if (offlineIds.has(s.id)) li.querySelector('span').innerHTML = '<i class="loff">↓</i>' + li.querySelector('span').textContent;
     ul.appendChild(li);
   }
@@ -635,7 +683,7 @@ async function fetchCatalog() {
 }
 let catalogVersion = null;
 const bundledSong = s => ({ id: 'b:' + (s.file || s.title), slug: s.id || (s.file || '').split('/').pop().replace(/\.[^.]+$/, ''), title: s.title || (s.file || '').split('/').pop().replace(/\.[^.]+$/, ''), artist: s.artist || 'Odisus', style: s.style || '', cover: s.cover || '', color: s.color || '',
-    duration: s.duration || 0, peaks: s.peaks || null, url: s.file || '', file: s.file || '', vibes: Array.isArray(s.vibes) ? s.vibes : [], pending: !s.file, suno: s.suno, _titleSet: !!s.title, _artistSet: !!s.artist, featured: !!s.featured });
+    duration: s.duration || 0, peaks: s.peaks || null, url: s.file || '', file: s.file || '', vibes: Array.isArray(s.vibes) ? s.vibes : [], pending: !s.file, suno: s.suno, _titleSet: !!s.title, _artistSet: !!s.artist, featured: !!s.featured, video: s.video || '' });
 
 // ======================= v1.1: offline sync, remove / restore =======================
 const AUDIO_CACHE = 'suno-audio-v1', LEGACY_MUSIC = 'ss-music-1';
@@ -748,7 +796,7 @@ function updateSyncPill() {
 // ---------- remove with Undo ----------
 function detachFromLibrary(s) {
   const wasCur = cur() === s, wasPlaying = !au.paused;
-  const idx = queue.length ? mod(pos, queue.length) : 0;
+  const idx = queue.length ? mod(Math.round(pos), queue.length) : 0;
   const i = lib.indexOf(s); if (i >= 0) lib.splice(i, 1);
   if (wasCur) { au.pause(); au.removeAttribute('src'); au.load(); loadedId = null; }
   const keep = wasCur ? null : cur();
@@ -1134,7 +1182,87 @@ async function init() {
   // entrance: cards fly in from the back
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) cards.forEach((el, v) => { const k = v - pos; place(el, VISIBLE, 0); el.getBoundingClientRect(); setTimeout(() => place(el, k, .9), 60 + k * 45); });
 }
-window.SS = { front, get playPos() { return playPos; }, get au() { return au; }, decks: () => [deckA, deckB].map(d => ({ paused: d.paused, vol: +d.volume.toFixed(2), t: +d.currentTime.toFixed(1), src: (d.getAttribute('src') || '').split('/').pop().slice(0, 30) })), preloadState: () => preloaded, setSleep, setSleepEndIn: ms => { sleep.endsAt = Date.now() + ms; }, sleepLeft: () => sleep.endsAt ? sleep.endsAt - Date.now() : 0, sleepState: () => ({ mode: sleep.mode, endOfSong: sleep.endOfSong, endsAt: sleep.endsAt }), setCrossfade: v => { st.crossfade = v; save(); }, get filter() { return st.filter; }, setFilter, vibesOf, get deletedIds() { return deletedIds; }, get offlineIds() { return offlineIds; }, get catalog() { return catalog; }, syncOffline, removeSong, restoreSong, refreshCatalog, get lib() { return lib; }, get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, readID3, dominantColor, addFiles, go, pick, play, pause };
+window.SS = { front, get playPos() { return playPos; }, get au() { return au; }, decks: () => [deckA, deckB].map(d => ({ paused: d.paused, vol: +d.volume.toFixed(2), t: +d.currentTime.toFixed(1), src: (d.getAttribute('src') || '').split('/').pop().slice(0, 30) })), preloadState: () => preloaded, setSleep, setSleepEndIn: ms => { sleep.endsAt = Date.now() + ms; }, sleepLeft: () => sleep.endsAt ? sleep.endsAt - Date.now() : 0, sleepState: () => ({ mode: sleep.mode, endOfSong: sleep.endOfSong, endsAt: sleep.endsAt }), setCrossfade: v => { st.crossfade = v; save(); }, get filter() { return st.filter; }, setFilter, vibesOf, get deletedIds() { return deletedIds; }, get offlineIds() { return offlineIds; }, get catalog() { return catalog; }, syncOffline, removeSong, restoreSong, refreshCatalog, get lib() { return lib; }, mvState: () => ({ src: mvSrc, pref: mvPref, on: mvTheaterOn(), failed: [...mvFailed], muted: mv.muted, paused: mv.paused, t: mv.currentTime, rs: mv.readyState }), get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, readID3, dominantColor, addFiles, go, pick, play, pause };
+// ======================= v1.3.1: music videos (muted <video> synced to the <audio> master clock) =======================
+const mv = $('#mv'), theater = $('#theater'), mvToggle = $('#mv-toggle');
+const mvFailed = new Set();     // video paths that failed to load (offline / missing): fall back to the CD cases
+let mvPref = 'video';           // 'video' | 'cases' — the user's choice while a video song plays
+let mvSongKey = null, mvSrc = '', mvLoading = 0;
+function muteMv() { if (!mv.muted) mv.muted = true; mv.defaultMuted = true; try { if (mv.volume !== 0) mv.volume = 0; } catch (e) {} }
+muteMv();
+mv.addEventListener('volumechange', muteMv);   // never let the video add its own (baked-in) audio
+const mvVideoOf = s => (s && s.video && !mvFailed.has(s.video)) ? s.video : '';
+const mvTheaterOn = () => document.body.classList.contains('mv-on');
+function mvSeek(force) {
+  if (!mvSrc || mv.readyState < 1) return;
+  const t = au.currentTime || 0;
+  if (force || Math.abs((mv.currentTime || 0) - t) > 0.25) { try { mv.currentTime = t; } catch (e) {} }
+}
+function mvFollowPlay() {
+  if (!mvSrc) return;
+  muteMv();
+  const wantPlay = mvTheaterOn() && !au.paused && !au.ended && !document.hidden;
+  if (wantPlay) { mvSeek(false); if (mv.paused) { const p = mv.play(); if (p && p.catch) p.catch(() => {}); } }
+  else if (!mv.paused) mv.pause();
+}
+function mvDrop() {
+  if (!mvSrc && !mv.getAttribute('src')) return;
+  mvSrc = ''; try { mv.pause(); } catch (e) {} mv.removeAttribute('src'); try { mv.load(); } catch (e) {}
+}
+function mvFail(path) {
+  if (!path) return;
+  mvFailed.add(path); mvDrop(); updateVideo();
+}
+async function mvLoad(path) {
+  const tok = ++mvLoading;
+  if (!navigator.onLine) {   // offline: only use a saved copy; never fire a request that would fail (and log) — show the CD cases instead
+    let hit = null; try { hit = typeof caches !== 'undefined' ? await caches.match(new URL(path, location.href).href, { ignoreSearch: true }) : null; } catch (e) {}
+    if (tok !== mvLoading) return;
+    if (!hit) { mvFail(path); return; }
+  }
+  // probe first so a missing/unreachable video never makes the <video> element log a load error in the console
+  try {
+    const pr = await fetch(path, { method: 'HEAD', cache: 'no-store' });
+    if (tok !== mvLoading) return;
+    if (!pr.ok) { mvFail(path); return; }
+  } catch (e) { if (tok === mvLoading) mvFail(path); return; }
+  mvSrc = path; muteMv(); mv.src = path;
+  mv.addEventListener('loadedmetadata', () => { if (mvSrc === path) { mvSeek(true); mvFollowPlay(); } }, { once: true });
+}
+function updateVideo() {
+  const s = cur(), path = mvVideoOf(s);
+  const key = s ? s.id : null;
+  if (key !== mvSongKey) { mvSongKey = key; mvPref = 'video'; }   // a video song starts in Video view
+  const avail = !!path;
+  mvToggle.hidden = !avail;
+  const on = avail && mvPref === 'video';
+  document.body.classList.toggle('mv-on', on);
+  theater.classList.toggle('on', on);
+  mvToggle.querySelectorAll('button').forEach(b => { const a = (b.dataset.mv === 'video') === on; b.classList.toggle('on', a); b.setAttribute('aria-pressed', String(a)); });
+  const bm = $('#badge-mv'); if (bm) bm.hidden = !(s && s.video);
+  if (!avail) { mvDrop(); return; }
+  if (mvSrc !== path) { mvDrop(); mvLoad(path); }
+  else { mvSeek(false); mvFollowPlay(); }
+}
+mv.addEventListener('error', () => { if (mvSrc) mvFail(mvSrc); });
+mvToggle.addEventListener('click', e => {
+  const b = e.target.closest('button[data-mv]'); if (!b) return;
+  mvPref = b.dataset.mv; updateVideo(); if (mvPref === 'video') mvSeek(true); mvFollowPlay(); buzz(8);
+});
+mvToggle.addEventListener('pointerdown', e => e.stopPropagation());
+onDecks('play', mvFollowPlay); onDecks('playing', mvFollowPlay); onDecks('pause', mvFollowPlay); onDecks('ended', mvFollowPlay);
+onDecks('seeked', () => mvSeek(true));
+onDecks('seeking', () => mvSeek(true));
+onDecks('timeupdate', () => { if (!au.paused) mvSeek(false); });
+onDecks('ratechange', () => { try { mv.playbackRate = au.playbackRate || 1; } catch (e) {} });
+mv.addEventListener('waiting', () => {});
+setInterval(() => { if (mvSrc && mvTheaterOn() && !au.paused) { mvSeek(false); if (mv.paused && mv.readyState >= 2) mvFollowPlay(); } }, 500);   // drift guard between timeupdate events
+document.addEventListener('visibilitychange', () => { if (!document.hidden) mvSeek(true); mvFollowPlay(); });
+window.addEventListener('offline', () => { const s = cur(); if (s && s.video && !mvSrc) updateVideo(); });
+window.addEventListener('online', () => { const s = cur(); if (s && s.video && mvFailed.has(s.video)) { mvFailed.delete(s.video); updateVideo(); } });
+const _showSong = showSong; showSong = function (dir) { const r = _showSong(dir); try { updateVideo(); } catch (e) {} return r; };
+const _refreshCatalog = refreshCatalog; refreshCatalog = async function () { const r = await _refreshCatalog(); try { updateVideo(); } catch (e) {} return r; };
+
 init();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});

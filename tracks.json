@@ -1,7 +1,7 @@
 {
  "app": "SoundStack",
- "version": 21,
- "updated": "2026-12-25T21:04:10Z",
+ "version": 22,
+ "updated": "2026-12-26T04:34:10Z",
  "tracks": [
   {
    "id": "keep-the-beat",
@@ -337,7 +337,8 @@
    "vibes": [
     "Dark",
     "Driving"
-   ]
+   ],
+   "video": "videos/light-goes-dark.mp4"
   },
   {
    "id": "under-the-rain",
@@ -1017,7 +1018,7 @@
    "artist": "Odisus",
    "style": "Cinematic · Sci-Fi · Orchestral",
    "cover": "covers/kill-switch-heart.jpg",
-   "color": "#2a5495",
+   "color": "#926c4c",
    "duration": 246.9,
    "peaks": [
     0.08,
@@ -1241,7 +1242,7 @@
    "artist": "Odisus",
    "style": "Futuristic",
    "cover": "covers/mushroom-longship.jpg",
-   "color": "#638aa3",
+   "color": "#2e617f",
    "duration": 247.6,
    "peaks": [
     0.12,

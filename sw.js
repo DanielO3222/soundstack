@@ -1,5 +1,5 @@
-// SoundStack service worker v1.3 — app shell offline + offline songs with iOS-safe Range (206) responses.
-const VERSION = 'ss-v1.3.0';
+// SoundStack service worker v1.3.1 — app shell offline + offline songs with iOS-safe Range (206) responses.
+const VERSION = 'ss-v1.3.1';
 const SHELL_CACHE = 'ss-shell-' + VERSION;
 const AUDIO_CACHE = 'suno-audio-v1';          // MP3s + covers saved for offline (kept across app updates)
 const LEGACY_MUSIC = 'ss-music-1';            // songs cached by v1.0.0 (still readable)
@@ -20,6 +20,7 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('message', e => { if (e.data === 'skipWaiting') self.skipWaiting(); });
 
+const TRANSPARENT_GIF = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), c => c.charCodeAt(0));
 const abs = path => new URL(path, self.registration.scope).href;
 
 // Look for a saved copy: offline bucket first, then the old v1.0 music cache, then any shell cache.
@@ -64,12 +65,20 @@ async function songResponse(e, url) {
   return new Response(r.body, { status: r.status, statusText: r.statusText, headers: r.headers });
 }
 async function coverResponse(req, url) {
-  const hit = await findCached(url); if (hit) return hit;
+  // v1.3.1: covers can be swapped in place (same file name). Online: network first (revalidating) so a replaced cover shows up,
+  // falling back to the saved copy. Offline: saved copy first, exactly as before.
+  const offline = self.navigator && self.navigator.onLine === false;
+  if (offline) { const hit = await findCached(url); if (hit) return hit; }
   try {
-    const r = await fetch(req);
-    if (r.ok && r.status === 200) { const copy = r.clone(); caches.open(AUDIO_CACHE).then(c => c.put(url, copy)).catch(() => {}); }
-    return r;
-  } catch (err) { return new Response('', { status: 504 }); }
+    const r = await fetch(new Request(url, { cache: 'no-cache' }));
+    if (r.ok && r.status === 200) { const copy = r.clone(); caches.open(AUDIO_CACHE).then(c => c.put(url, copy)).catch(() => {}); return r; }
+    throw new Error('bad status');
+  } catch (err) {
+    const hit = await findCached(url);
+    if (hit) return hit;
+    // nothing saved and no network: hand back an empty image instead of a 504 so a missing cover never logs a console error
+    return new Response(TRANSPARENT_GIF, { status: 200, headers: { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' } });
+  }
 }
 // track list: always try the network (no-store) so songs JamJam publishes show up; fall back to the last copy when offline
 async function tracksResponse(req) {
@@ -102,6 +111,7 @@ self.addEventListener('fetch', e => {
   const url = u.origin + u.pathname;
   if (/\/songs\/[^/]+\.(mp3|m4a|wav|aac|ogg|flac)$/i.test(u.pathname)) { e.respondWith(songResponse(e, url).catch(() => new Response('', { status: 504 }))); return; }
   if (/\/covers\/[^/]+\.(jpe?g|png|webp)$/i.test(u.pathname)) { e.respondWith(coverResponse(req, url)); return; }
+  if (/\/videos\//i.test(u.pathname)) return;   // music videos stream straight from the network (Range requests); never stored by Sync Offline
   if (/\/tracks\.json$/i.test(u.pathname)) { e.respondWith(tracksResponse(req)); return; }
   e.respondWith(shellResponse(req));
 });
