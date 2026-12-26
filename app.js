@@ -207,7 +207,7 @@ function predecode(s) { if (!s.cover || decoded.has(s.cover)) return; const i = 
 function makeCard(song) {
   const reuse = pool.pop(); if (reuse) { setCardSong(reuse, song); return reuse; }
   const el = document.createElement('div'); el.className = 'case';
-  el.innerHTML = '<div class="f-back"></div><div class="f-left"></div><div class="f-right"></div><div class="f-top"></div><div class="f-bot"></div><div class="f-front"><img alt="" draggable="false"><div class="hinge"></div><div class="case-cap"><b></b><span></span></div><div class="gloss"></div><div class="shade"></div></div>';
+  el.innerHTML = '<div class="f-back"></div><div class="f-left"></div><div class="f-right"></div><div class="f-top"></div><div class="f-bot"></div><div class="f-front"><img alt="" draggable="false" decoding="async"><div class="hinge"></div><div class="case-cap"><b></b><span></span></div><div class="gloss"></div><div class="shade"></div></div>';
   setCardSong(el, song); return el;
 }
 function setCardSong(el, song) {
@@ -215,7 +215,20 @@ function setCardSong(el, song) {
   const img = el.querySelector('img'); img.src = song.cover || ''; el.style.setProperty('--sc', song.color || '#888'); el.dataset.title = song.title;
   const cap = el.querySelector('.case-cap'); if (cap) { cap.querySelector('b').textContent = song.title || ''; cap.querySelector('span').textContent = [song.artist, song.duration ? fmt(song.duration) : ''].filter(Boolean).join('  ·  '); }
 }
-function place(el, k, dur) { const s = slotTf(k); el.style.setProperty('--d', dur + 's'); el.style.transform = s.t; el.style.opacity = s.o; el.style.setProperty('--sh', s.sh); el.style.zIndex = Math.round(100 - k); el.classList.toggle('front', Math.abs(k) < .5); }
+// v1.3.2: write a style only when its value actually changed (fewer style recalcs per frame on iOS Safari)
+function place(el, k, dur) {
+  const s = slotTf(k), c = el._c || (el._c = {});
+  if (c.d !== dur) { el.style.setProperty('--d', dur + 's'); c.d = dur; }
+  if (c.t !== s.t) { el.style.transform = s.t; c.t = s.t; }
+  const o = String(s.o); if (c.o !== o) { el.style.opacity = o; c.o = o; }
+  const sh = s.sh.toFixed(3); if (c.sh !== sh) { (el._shade || (el._shade = el.querySelector('.shade'))).style.opacity = sh; c.sh = sh; }   // shade opacity directly (composited) instead of a --sh variable that restyles the subtree
+  const fr = Math.abs(k) < .5; if (c.fr !== fr) { el.classList.toggle('front', fr); c.fr = fr; }
+  const hid = s.o <= 0; if (c.hid !== hid) { el.style.visibility = hid ? 'hidden' : ''; c.hid = hid; }   // fully faded cases are skipped by the compositor
+}
+function syncZ() {   // stacking order only depends on floor(pos); z-index is written only when a card's value changes (new card or floor(pos) moved)
+  const b = Math.floor(pos);
+  cards.forEach((el, v) => { const z = String(Math.round(100 - (v - b))); const c = el._c || (el._c = {}); if (c.z === z) return; el.style.zIndex = z; c.z = z; });
+}
 function renderStack(instant, dur = .6) {
   const n = queue.length; $('#empty').hidden = !!n; if (!n) updateEmpty();
   if (!n) { cards.forEach(el => el.remove()); cards.clear(); return; }
@@ -235,6 +248,7 @@ function renderStack(instant, dur = .6) {
     place(el, v - pos, instant ? 0 : dur);
     if (v < base && pos === base && instant) { el.remove(); cards.delete(v); }
   }
+  syncZ();
 }
 function step(dir, dur) { if (!queue.length) return; pos += dir; renderStack(false, dur); if (!picking) buzz(8); }
 
@@ -462,9 +476,13 @@ function browse(dir, dur = .45) {
   if (picking || !queue.length) return;
   step(dir, dur); updateBrowse();
 }
+let browseSig = null;
 function updateBrowse() {
   const box = $('#browse'); if (!box) return;
   const f = front(), away = browsingAway();
+  const sig = (away ? '1' : '0') + '|' + (f ? f.id : '') + '|' + ((cur() || {}).id || '');
+  if (sig === browseSig && box.hidden === !away) return;   // v1.3.2: nothing changed since the last frame
+  browseSig = sig;
   box.hidden = !away;
   if (away) {
     $('#br-title').textContent = f.title;
@@ -475,7 +493,7 @@ function updateBrowse() {
 }
 function snapToPlaying() {
   if (!queue.length) return;
-  pos = Math.round(pos); stopGlide(); const n = queue.length, fwd = mod(playPos - pos, n), back = fwd - n;
+  pos = Math.round(pos); stopGlide(); setMoving(false); const n = queue.length, fwd = mod(playPos - pos, n), back = fwd - n;
   const d = Math.abs(back) < fwd ? back : fwd;
   if (d) { pos += d; renderStack(false, .6); }
   updateBrowse();
@@ -509,66 +527,104 @@ $('#br-back').onclick = e => { e.stopPropagation(); snapToPlaying(); };
 $('#browse').addEventListener('pointerdown', e => e.stopPropagation());
 $('#info').addEventListener('click', () => snapToPlaying());
 
-// ---------- swipe on the stack (v1.3.1: fluid continuous drag + flick momentum, playback untouched) ----------
-let sw = null, glide = 0, glideTarget = null;
+// ---------- swipe on the stack (v1.3.2: rAF-coalesced 1:1 drag, time-windowed flick velocity, momentum glide into a critically damped snap; playback untouched) ----------
+let sw = null, glide = 0, glideTarget = null, dragRaf = 0;
+const floatEl = $('#float');
 const caseStep = () => Math.max(56, (geo.W || 180) * .42);   // finger px that moves the stack by one case
+const SPRING_W = 18;   // snap spring frequency (rad/s): settles in ~0.4 s
+function setMoving(on) { stackEl.classList.toggle('drag', on); floatEl.classList.toggle('still', on); }   // no CSS easing on top of our own animation; pause the idle drift while the finger drives the stack
 function stopGlide() { if (glide) cancelAnimationFrame(glide); glide = 0; glideTarget = null; }
-function settleTo(target, dur) {
-  stopGlide();
-  const from = pos, dist = target - from; glideTarget = target;
-  if (Math.abs(dist) < 1e-3) { pos = target; glideTarget = null; renderStack(true); updateBrowse(); return; }
-  const t0 = performance.now(); dur = dur || Math.min(900, 320 + Math.abs(dist) * 90);
-  stackEl.classList.add('drag');   // we animate pos ourselves; no CSS easing on top
-  const tickG = now => {
-    const u = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - u, 3);
-    pos = from + dist * e; renderStack(true); updateBrowse();
-    if (u < 1) glide = requestAnimationFrame(tickG);
-    else { glide = 0; glideTarget = null; pos = target; stackEl.classList.remove('drag'); renderStack(true); updateBrowse(); buzz(6); }
+// critically damped spring toward an integer case, starting from the current position with the current velocity (no speed jump at hand-off)
+function springTo(target, v0) {
+  stopGlide(); glideTarget = target;
+  const y0 = pos - target;
+  if (Math.abs(y0) < 1e-3 && Math.abs(v0) < 1e-2) { pos = target; glideTarget = null; setMoving(false); renderStack(true); updateBrowse(); return; }
+  setMoving(true);
+  const B = v0 + SPRING_W * y0, t0 = performance.now();
+  const tick = now => {
+    const t = (now - t0) / 1000, e = Math.exp(-SPRING_W * t);
+    const y = (y0 + B * t) * e, v = (B - SPRING_W * (y0 + B * t)) * e;
+    if (t > 1.2 || (Math.abs(y) < .0015 && Math.abs(v) < .05)) {
+      glide = 0; glideTarget = null; pos = target; setMoving(false); renderStack(true); updateBrowse(); buzz(6); return;
+    }
+    pos = target + y; renderStack(true); updateBrowse();
+    glide = requestAnimationFrame(tick);
   };
-  glide = requestAnimationFrame(tickG);
+  glide = requestAnimationFrame(tick);
+}
+function settleTo(target, dur) { springTo(target, 0); }   // kept for tap / cancel settles
+// flick: one critically damped spring from the release point (with the release velocity) onto the projected case.
+// Continuous velocity at release, no coast-to-snap switch, and it settles in ~0.4 s like the v1.3.1 ease.
+function flingTo(target, v0) {
+  const dir = v0 > 0 ? 1 : -1;
+  // keep the target far enough ahead that the release speed cannot carry the stack past it (no bounce-back)
+  for (let i = 0; i < 12 && (target - pos) * dir < Math.abs(v0) / SPRING_W + .05; i++) target += dir;
+  springTo(target, v0);
+}
+// drag: pointer samples are stored immediately, the stack is redrawn once per animation frame
+function dragPosFor(s, dx, dy) {
+  // vertical drags follow the finger 1:1; diagonal drags keep the old up-left = next direction
+  const d = Math.abs(dy) >= Math.abs(dx) ? -dy : (-dx + dy) / 2 * 1.2;
+  return s.pos0 + d / caseStep();
+}
+function applyDrag() {
+  dragRaf = 0; if (!sw || !sw.moved) return;
+  pos = sw.pend; renderStack(true); updateBrowse();
 }
 stage.addEventListener('pointerdown', e => {
   if (picking) return;
-  // catch a glide mid-flight
-  if (glide) { stopGlide(); }
-  sw = { x: e.clientX, y: e.clientY, t: performance.now(), pos0: pos, moved: false, hist: [{ p: pos, t: performance.now() }] };
-  stage.setPointerCapture(e.pointerId);
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  // catch a glide mid-flight: the stack stops under the finger; a tap that only caught it must not start playback
+  const caught = !!glide;
+  if (glide) { stopGlide(); setMoving(true); }
+  const now = performance.now();
+  sw = { id: e.pointerId, x: e.clientX, y: e.clientY, pos0: pos, pend: pos, moved: false, caught, hist: [{ p: pos, t: now }] };
+  try { stage.setPointerCapture(e.pointerId); } catch (err) {}
 });
 stage.addEventListener('pointermove', e => {
-  if (!sw) return; const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+  if (!sw || e.pointerId !== sw.id) return;
+  const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
   sw.dx = dx; sw.dy = dy;
-  if (!sw.moved && Math.hypot(dx, dy) < 8) return;
-  if (!sw.moved) { sw.moved = true; stackEl.classList.add('drag'); }
-  // vertical drags follow the finger 1:1; diagonal drags keep the old up-left = next direction
-  const d = Math.abs(dy) >= Math.abs(dx) ? -dy : (-dx + dy) / 2 * 1.2;
-  pos = sw.pos0 + d / caseStep();
-  const now = performance.now(); sw.hist.push({ p: pos, t: now }); while (sw.hist.length > 2 && now - sw.hist[0].t > 120) sw.hist.shift();
-  renderStack(true); updateBrowse();
+  if (!sw.moved && Math.hypot(dx, dy) < 6) return;
+  if (!sw.moved) { sw.moved = true; setMoving(true); }
+  sw.pend = dragPosFor(sw, dx, dy);
+  const now = performance.now(); sw.hist.push({ p: sw.pend, t: now }); while (sw.hist.length > 2 && now - sw.hist[0].t > 120) sw.hist.shift();
+  if (!dragRaf) dragRaf = requestAnimationFrame(applyDrag);
 });
+function releaseVelocity(s, now) {
+  const h = s.hist; if (h.length < 2) return 0;
+  const lastT = h[h.length - 1].t;
+  if (now - lastT > 90) return 0;   // finger paused before lifting: no flick
+  // least-squares slope over the last ~100 ms of movement (robust to one jittery sample)
+  let pts = h.filter(q => lastT - q.t <= 100); if (pts.length < 2) pts = h.slice(-2);
+  let st = 0, sp = 0; for (const q of pts) { st += q.t; sp += q.p; } st /= pts.length; sp /= pts.length;
+  let num = 0, den = 0; for (const q of pts) { num += (q.t - st) * (q.p - sp); den += (q.t - st) * (q.t - st); }
+  if (den < 1e-6) { const a = pts[0], b = pts[pts.length - 1]; return clamp((b.p - a.p) / Math.max(1, b.t - a.t) * 1000, -16, 16); }
+  return clamp(num / den * 1000, -16, 16);   // cases per second
+}
 const swEnd = e => {
-  if (!sw) return; const s = sw; sw = null;
+  if (!sw || (e.pointerId !== undefined && e.pointerId !== sw.id)) return; const s = sw; sw = null;
+  if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+  if (s.moved) { pos = s.pend; }
   const dx = e.clientX - s.x, dy = e.clientY - s.y, dist = Math.hypot(dx, dy);
   if (!s.moved || dist < 10) {
-    stackEl.classList.remove('drag');
-    if (Math.abs(pos - Math.round(pos)) > 1e-3) settleTo(Math.round(pos), 260);
+    if (Math.abs(pos - Math.round(pos)) > 1e-3) springTo(Math.round(pos), 0); else { setMoving(false); renderStack(true); }
+    if (s.caught) return;   // this touch only stopped a moving stack
     const hit = document.elementFromPoint(e.clientX, e.clientY); const t = hit && hit.closest && hit.closest('.case');  /* pointer capture retargets e.target to the stage */
     if (t && t.classList.contains('front')) { if (browsingAway()) playBrowsed(); else toggle(); }
     return;
   }
-  const now = performance.now(), h0 = s.hist[0], dt = Math.max(1, now - h0.t);
-  let v = (pos - h0.p) / dt * 1000;   // cases per second
-  if (now - s.hist[s.hist.length - 1].t > 90) v = 0;   // finger paused before lifting: no flick
-  v = clamp(v, -14, 14);
+  const v = releaseVelocity(s, performance.now());
   let target;
   if (Math.abs(v) > 1.6) {   // flick: glide with momentum, then settle on the nearest case
     const projected = pos + v * 0.28;
     target = v > 0 ? Math.ceil(projected - .15) : Math.floor(projected + .15);
     if (v > 0) target = Math.max(target, Math.ceil(pos - 1e-6)); else target = Math.min(target, Math.floor(pos + 1e-6));
-  } else target = Math.round(pos);
-  const cases = Math.abs(target - pos);
-  settleTo(target, Math.abs(v) > 1.6 ? Math.min(1400, 380 + cases * 110) : 300);
+    flingTo(target, v);
+  } else springTo(Math.round(pos), v);
 };
-stage.addEventListener('pointerup', swEnd); stage.addEventListener('pointercancel', e => { if (!sw) return; sw = null; settleTo(Math.round(pos), 280); });
+stage.addEventListener('pointerup', swEnd);
+stage.addEventListener('pointercancel', e => { if (!sw || e.pointerId !== sw.id) return; if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; } if (sw.moved) pos = sw.pend; sw = null; springTo(Math.round(pos), 0); });
 
 // mouse wheel / trackpad scroll flips through cases without changing playback
 let wheelAcc = 0, wheelT = 0;
@@ -578,7 +634,6 @@ stage.addEventListener('wheel', e => {
   wheelAcc += Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : -e.deltaX;
   if (Math.abs(wheelAcc) > 40) { browse(wheelAcc > 0 ? 1 : -1); wheelAcc = 0; }
 }, { passive: false });
-stage.addEventListener('pointerup', swEnd); stage.addEventListener('pointercancel', e => { sw = null; stackEl.classList.remove('drag'); stackEl.style.transform = ''; });
 
 // ---------- buttons ----------
 $('#btn-play').onclick = toggle;

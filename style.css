@@ -301,3 +301,8 @@ body.mv-on .ic.tb { background: rgba(10,10,14,.42); }
 #browse #br-play { background: rgba(255,255,255,.94); color: #0b0b10; border-color: rgba(255,255,255,.9); }
 #browse #br-back { width: 34px; height: 34px; min-width: 34px; border-radius: 17px; padding: 0; align-self: flex-end; margin-right: 2px; }
 #browse #br-back svg { width: 15px; height: 15px; }
+
+/* ---- v1.3.2: smoother drag / flick on iPhone Safari ---- */
+#stack.drag .case, #stack.drag .case .shade { transition: none; }   /* finger and momentum drive the cases directly; no CSS easing lag */
+.case { will-change: transform, opacity; -webkit-backface-visibility: hidden; backface-visibility: hidden; }
+#float.still { animation-play-state: paused; }   /* hold the idle drift while dragging / gliding so the stack tracks the finger exactly */

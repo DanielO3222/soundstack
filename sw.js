@@ -1,5 +1,5 @@
-// SoundStack service worker v1.3.1 — app shell offline + offline songs with iOS-safe Range (206) responses.
-const VERSION = 'ss-v1.3.1';
+// SoundStack service worker v1.3.2 — app shell offline + offline songs with iOS-safe Range (206) responses.
+const VERSION = 'ss-v1.3.2';
 const SHELL_CACHE = 'ss-shell-' + VERSION;
 const AUDIO_CACHE = 'suno-audio-v1';          // MP3s + covers saved for offline (kept across app updates)
 const LEGACY_MUSIC = 'ss-music-1';            // songs cached by v1.0.0 (still readable)
