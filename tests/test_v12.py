@@ -63,7 +63,7 @@ try:
     pg.click(".vpill[data-f='all']"); pg.wait_for_timeout(500)
     pg.click("#btn-menu"); pg.wait_for_timeout(400); pg.click("#c-manage"); pg.wait_for_timeout(800)
     n_tags = pg.locator("#m-list li .vtags").count()
-    check(n_tags == 9, f"Manage lists vibe toggles under every song ({n_tags})")
+    check(n_tags == pg.evaluate("() => SS.lib.length"), f"Manage lists vibe toggles under every song ({n_tags})")
     pg.screenshot(path=f"{SHOTS}/manage.png")
     # tag Abundance as Driving
     li = pg.locator("#m-list li", has_text="Abundance").first

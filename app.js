@@ -24,10 +24,12 @@ const saveRemovedInfo = () => { try { localStorage.setItem('ss-removed-info', JS
 let catalog = [];      // every bundled song from tracks.json, including ones removed on this phone
 let lib = [];          // all songs: {id, title, artist, style, cover, color, duration, peaks, url, user, pending}
 let queue = [];        // indices into lib in play order (filtered by favorites)
-let pos = 0;           // unbounded position; front song = queue[mod(pos)]
+let pos = 0;           // unbounded BROWSE position; front CD case = queue[mod(pos)]
+let playPos = 0;       // unbounded PLAYBACK position; playing song = queue[mod(playPos)] (v1.3: browsing is decoupled from playback)
 let busy = false, picking = false, userPaused = true;
 const mod = (v, n) => ((v % n) + n) % n;
-const cur = () => queue.length ? lib[queue[mod(pos, queue.length)]] : null;
+const cur = () => queue.length ? lib[queue[mod(playPos, queue.length)]] : null;   // the song that is playing / loaded
+const front = () => queue.length ? lib[queue[mod(pos, queue.length)]] : null;     // the CD case in front of the stack
 
 // ---------- ID3v2 reader (title, artist, genre, embedded cover) ----------
 function dec(bytes, enc) {
@@ -166,7 +168,7 @@ async function addFiles(files) {
     } catch (e) { console.warn('add failed', e); }
   }
   if (!added) { toast("Couldn't read that file"); return; }
-  const was = !au.paused; rebuildQueue(lib[lastIdx]); renderStack(false); showSong(1); renderList(); followFront(was);
+  const was = !au.paused; rebuildQueue(lib[lastIdx]); playPos = pos; playingSong = cur(); loadedId = null; renderStack(false); showSong(1); renderList(); followFront(true); updateBrowse();
   toast(`Added ${added} song${added > 1 ? 's' : ''} ✓`);
 }
 
@@ -180,7 +182,9 @@ function rebuildQueue(keep) {
   if (st.shuffle) { idx = shuffled(idx); const k = idx.indexOf(lib.indexOf(keep)); if (k > 0) idx.unshift(idx.splice(k, 1)[0]); }
   queue = idx;
   const k = queue.indexOf(lib.indexOf(keep)); pos = k >= 0 ? k : 0;
+  const kp = queue.indexOf(lib.indexOf(playingSong || keep)); playPos = kp >= 0 ? kp : pos;
 }
+let playingSong = null;   // remembered across queue rebuilds
 
 // ---------- 3D stack ----------
 const cards = new Map();   // virtual index -> element
@@ -255,7 +259,7 @@ function showSong(dir) {
       info.animate([{ opacity: 0, transform: `translateY(${off}px)` }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' });
     };
   }
-  setBg(s); $('#btn-fav').classList.toggle('on', st.favs.includes(s.id)); drawWave(); renderListCur();
+  if (browsingAway()) setBg(front()); else setBg(s); $('#btn-fav').classList.toggle('on', st.favs.includes(s.id)); drawWave(); renderListCur(); updateBrowse();
 }
 
 // ---------- playback ----------
@@ -307,13 +311,13 @@ function onEnded(e) {
   if (xf.active) { finishCrossfade(); return; }
   if (sleep.endOfSong) { sleepFired(); return; }
   if (st.repeat === 'one') { au.currentTime = 0; play(); return; }
-  if (st.repeat === 'off' && mod(pos, queue.length) === queue.length - 1) { userPaused = true; syncPlay(); return; }
+  if (st.repeat === 'off' && mod(playPos, queue.length) === queue.length - 1) { userPaused = true; syncPlay(); return; }
   advanceAuto();
 }
 // move to the next song automatically; uses the other deck if it already has that song preloaded (gapless)
 function advanceAuto() {
   if (!queue.length) return;
-  let tries = 0; do { step(1); tries++; } while (cur().pending && tries < queue.length);
+  let tries = 0; do { stepPlay(1); tries++; } while (cur().pending && tries < queue.length);
   showSong(1);
   const s = cur(), other = au === deckB ? $('#au') : deckB;
   if (s && preloaded.id === s.id && preloaded.deck === other && other.getAttribute('src')) {
@@ -356,7 +360,7 @@ function updateSession() {
 }
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession, h = (a, f) => { try { ms.setActionHandler(a, f); } catch (e) {} };
-  h('play', play); h('pause', pause); h('previoustrack', () => go(-1)); h('nexttrack', () => go(1));
+  h('play', play); h('pause', pause); h('previoustrack', () => skipPlay(-1)); h('nexttrack', () => skipPlay(1));
   h('seekto', d => { au.currentTime = d.seekTime; drawWave(); });
   h('seekbackward', d => { au.currentTime = Math.max(0, au.currentTime - (d.seekOffset || 10)); });
   h('seekforward', d => { au.currentTime = Math.min(au.duration || 1e9, au.currentTime + (d.seekOffset || 10)); });
@@ -424,27 +428,114 @@ async function pick() {
     $('#title').textContent = cur().title; $('#title').classList.toggle('long', cur().title.length > 22);
     await new Promise(r => setTimeout(r, interval));
   }
-  picking = false; btn.classList.remove('busy'); $('#pick-t').textContent = 'Pick for me';
+  picking = false; playPos = pos; playingSong = cur(); btn.classList.remove('busy'); $('#pick-t').textContent = 'Pick for me';
   $('#info').classList.remove('picking'); showSong(1); play(); badge('✦ Tonight’s pick', true); buzz([20, 40, 30]); flash();
   setTimeout(() => { if (!au.paused) badge('Now playing'); }, 3500);
 }
 
+// ======================= v1.3: browse the stack without changing playback =======================
+const browsingAway = () => { const f = front(), c = cur(); return !!(f && c && f.id !== c.id); };
+// advance/rewind PLAYBACK by dir; the stack follows only if it was showing the playing song
+function stepPlay(dir) {
+  if (!queue.length) return;
+  const follow = mod(pos, queue.length) === mod(playPos, queue.length);
+  playPos += dir; playingSong = cur();
+  if (follow) pos += dir;
+  renderStack(false, .6); if (!picking) buzz(8);
+}
+function skipPlay(dir) {
+  if (picking || !queue.length) return;
+  abortCrossfade(); { const idle = au === deckA ? deckB : deckA; if (!idle.paused) idle.pause(); }
+  const wasPlaying = !au.paused || !userPaused;
+  stepPlay(dir); showSong(dir);
+  if (wasPlaying) { if (cur().pending) au.pause(); else play(); } else loadCur();
+  badge(wasPlaying && !cur().pending ? 'Now playing' : null);
+  updateBrowse();
+}
+// flip the front CD case only (playback untouched)
+function browse(dir, dur = .45) {
+  if (picking || !queue.length) return;
+  step(dir, dur); updateBrowse();
+}
+function updateBrowse() {
+  const box = $('#browse'); if (!box) return;
+  const f = front(), away = browsingAway();
+  box.hidden = !away;
+  if (away) {
+    $('#br-title').textContent = f.title;
+    $('#br-meta').textContent = [f.artist, f.duration ? fmt(f.duration) : ''].filter(Boolean).join('  ·  ');
+    setBg(f);   // glow follows the case being browsed
+  } else if (cur()) { setBg(cur()); }
+  stackEl.classList.toggle('browsing', away);
+}
+function snapToPlaying() {
+  if (!queue.length) return;
+  const n = queue.length, fwd = mod(playPos - pos, n), back = fwd - n;
+  const d = Math.abs(back) < fwd ? back : fwd;
+  if (d) { pos += d; renderStack(false, .6); }
+  updateBrowse();
+}
+function playBrowsed() {
+  const f = front(); if (!f) return;
+  if (f.pending) { toast('Add this song’s MP3: in Suno tap ⋯ → Download → MP3, then tap ＋'); return; }
+  abortCrossfade(); { const idle = au === deckA ? deckB : deckA; if (!idle.paused) idle.pause(); }
+  playPos = pos; playingSong = f; loadedId = null;
+  showSong(0); play(); badge('Now playing'); updateBrowse();
+}
+function queuePlayNext() {
+  const f = front(), c = cur(); if (!f || !c || f === c) return;
+  const fi = lib.indexOf(f), ci = lib.indexOf(c);
+  // move the browsed song to right after the playing song in the play order
+  const at = queue.indexOf(fi); if (at >= 0) queue.splice(at, 1);
+  const p = queue.indexOf(ci);
+  queue.splice(p + 1, 0, fi);
+  // keep playback + browse pointing at the same songs
+  playPos = queue.indexOf(ci);
+  const fb = queue.indexOf(fi, p + 1); pos = fb >= 0 ? fb : playPos;
+  playingSong = c;
+  cards.forEach(el => el.remove()); cards.clear(); renderStack(true);
+  preloaded = { id: null, deck: null };
+  updateBrowse(); buzz(10);
+  toast('Up next: ' + f.title);
+}
+$('#br-play').onclick = e => { e.stopPropagation(); playBrowsed(); };
+$('#br-next').onclick = e => { e.stopPropagation(); queuePlayNext(); };
+$('#br-back').onclick = e => { e.stopPropagation(); snapToPlaying(); };
+$('#browse').addEventListener('pointerdown', e => e.stopPropagation());
+$('#info').addEventListener('click', () => snapToPlaying());
+
 // ---------- swipe on the stack ----------
 let sw = null;
 stage.addEventListener('pointerdown', e => { if (picking) return; sw = { x: e.clientX, y: e.clientY, t: performance.now() }; stackEl.classList.add('drag'); stage.setPointerCapture(e.pointerId); });
-stage.addEventListener('pointermove', e => { if (!sw) return; const d = (-(e.clientX - sw.x) + (e.clientY - sw.y)) / 2; stackEl.style.transform = `translate3d(${(-d * .35).toFixed(1)}px, ${(d * .45).toFixed(1)}px, 0)`; });
+stage.addEventListener('pointermove', e => {
+  if (!sw) return; const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+  sw.dx = dx; sw.dy = dy;
+  // follow the finger: vertical slides move the stack up/down, diagonal slides keep the old feel
+  if (Math.abs(dy) > Math.abs(dx)) stackEl.style.transform = `translate3d(0, ${(dy * .35).toFixed(1)}px, 0)`;
+  else { const d = (-dx + dy) / 2; stackEl.style.transform = `translate3d(${(-d * .35).toFixed(1)}px, ${(d * .45).toFixed(1)}px, 0)`; }
+});
 const swEnd = e => {
   if (!sw) return; const dx = e.clientX - sw.x, dy = e.clientY - sw.y, dist = Math.hypot(dx, dy), d = -dx + dy; sw = null;
   stackEl.classList.remove('drag'); stackEl.style.transform = '';
-  if (dist < 10) { const t = e.target.closest && e.target.closest('.case'); if (t && t.classList.contains('front')) toggle(); return; }
-  if (Math.abs(d) > 40) go(d > 0 ? 1 : -1);
+  if (dist < 10) { const hit = document.elementFromPoint(e.clientX, e.clientY); const t = hit && hit.closest && hit.closest('.case');  ; /* pointer capture retargets e.target to the stage */ if (t && t.classList.contains('front')) { if (browsingAway()) playBrowsed(); else toggle(); } return; }
+  // vertical slide up = next case, slide down = previous case; diagonal keeps the old direction
+  if (Math.abs(dy) > Math.abs(dx) * 2.2) { if (Math.abs(dy) > 30) browse(dy < 0 ? 1 : -1); return; }
+  if (Math.abs(d) > 40) browse(d > 0 ? 1 : -1);
 };
+// mouse wheel / trackpad scroll flips through cases without changing playback
+let wheelAcc = 0, wheelT = 0;
+stage.addEventListener('wheel', e => {
+  if (picking) return; e.preventDefault();
+  const now = performance.now(); if (now - wheelT > 400) wheelAcc = 0; wheelT = now;
+  wheelAcc += Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : -e.deltaX;
+  if (Math.abs(wheelAcc) > 40) { browse(wheelAcc > 0 ? 1 : -1); wheelAcc = 0; }
+}, { passive: false });
 stage.addEventListener('pointerup', swEnd); stage.addEventListener('pointercancel', e => { sw = null; stackEl.classList.remove('drag'); stackEl.style.transform = ''; });
 
 // ---------- buttons ----------
 $('#btn-play').onclick = toggle;
-$('#btn-next').onclick = () => go(1);
-$('#btn-prev').onclick = () => { if (au.currentTime > 4 && !au.paused) { au.currentTime = 0; return; } go(-1); };
+$('#btn-next').onclick = () => skipPlay(1);
+$('#btn-prev').onclick = () => { if (au.currentTime > 4 && !au.paused) { au.currentTime = 0; return; } skipPlay(-1); };
 $('#btn-pick').onclick = pick;
 $('#btn-fav').onclick = () => {
   const s = cur(); if (!s) return; const i = st.favs.indexOf(s.id);
@@ -473,7 +564,7 @@ function openSheet(search) {
   sheet.hidden = false; $('#sheet-h').textContent = search ? 'Search' : 'Library'; $('#q').value = ''; renderList();
   if (search) setTimeout(() => $('#q').focus(), 50);
 }
-$('#btn-menu').onclick = () => openSheet(false); $('#btn-search').onclick = () => openSheet(true);
+$('#btn-menu').onclick = () => openSheet(false); $('#btn-lib').onclick = () => openSheet(false);
 $('#sheet-close').onclick = () => { sheet.hidden = true; };
 sheet.addEventListener('click', e => { if (e.target === sheet) sheet.hidden = true; });
 $('#q').addEventListener('input', renderList);
@@ -504,7 +595,8 @@ function jumpTo(s) {
   let k = queue.indexOf(lib.indexOf(s));
   if (k < 0) { st.favOnly = false; st.filter = 'all'; save(); syncModes(); renderVibes(); rebuildQueue(s); renderStack(false); k = queue.indexOf(lib.indexOf(s)); }
   const n = queue.length, fwd = mod(k - pos, n); if (fwd) { pos += fwd; renderStack(false, .6); }
-  showSong(1); play();
+  playPos = pos; playingSong = cur(); loadedId = null;
+  showSong(1); play(); updateBrowse();
 }
 
 // ---------- misc ----------
@@ -518,7 +610,7 @@ function toastAction(m, label, fn) {
 }
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
-  if (e.key === ' ') { e.preventDefault(); toggle(); } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') go(1); else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') go(-1);
+  if (e.key === ' ') { e.preventDefault(); toggle(); } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') skipPlay(1); else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') skipPlay(-1);
 });
 let rz = 0; window.addEventListener('resize', () => { cancelAnimationFrame(rz); rz = requestAnimationFrame(() => { layout(); renderStack(true); drawWave(); }); });
 // Fill in missing tags / art for bundled songs straight from the MP3's ID3 tag
@@ -638,7 +730,9 @@ async function syncOffline(manual) {
 }
 function setPill(cls, text, p) {
   const b = $('#btn-sync'); if (!b) return;
-  b.className = 'syncpill' + (cls ? ' ' + cls : ''); $('#sync-t').textContent = text;
+  b.className = 'ic tb' + (cls ? ' ' + cls : ''); $('#sync-t').textContent = text;
+  const sb = $('#sync-badge'); if (sb) { const m = /\((\d+) new\)|Sync Offline \((\d+)\)/.exec(text); const n = m ? +(m[1] || m[2]) : 0; sb.hidden = !(cls === 'new' && n); sb.textContent = n > 99 ? '99+' : String(n); }
+  b.setAttribute('aria-label', text); b.title = text;
   $('#sync-bar').style.width = p ? Math.round(p * 100) + '%' : '0';
   const mb = $('#m-bar'); if (mb) mb.style.width = p ? Math.round(p * 100) + '%' : '0';
 }
@@ -909,8 +1003,8 @@ onDecks('play', unlockDecks);
 function nextAutoSong() {
   if (!queue.length || st.repeat === 'one') return null;
   const n = queue.length;
-  if (st.repeat === 'off' && mod(pos, n) === n - 1) return null;
-  for (let i = 1; i <= n; i++) { const s = lib[queue[mod(pos + i, n)]]; if (s && !s.pending) return i === n && s === cur() && st.repeat !== 'all' ? null : s; }
+  if (st.repeat === 'off' && mod(playPos, n) === n - 1) return null;
+  for (let i = 1; i <= n; i++) { const s = lib[queue[mod(playPos + i, n)]]; if (s && !s.pending) return i === n && s === cur() && st.repeat !== 'all' ? null : s; }
   return null;
 }
 async function srcForSong(s) {
@@ -942,7 +1036,7 @@ async function startCrossfade() {
   try { await other.play(); } catch (e) { xf.active = false; setDeckVolume(other, 1); return; }
   // the UI follows the incoming song right away
   const from = xf.from;
-  let tries = 0; while (cur() !== nx && tries++ < queue.length) step(1);
+  let tries = 0; while (cur() !== nx && tries++ < queue.length) stepPlay(1);
   showSong(1); au = other; loadedId = nx.id; st.last = nx.id; save(); updateSession(); preloaded = { id: null, deck: null };
   const tick = () => {
     if (!xf.active) return;
@@ -1040,7 +1134,7 @@ async function init() {
   // entrance: cards fly in from the back
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) cards.forEach((el, v) => { const k = v - pos; place(el, VISIBLE, 0); el.getBoundingClientRect(); setTimeout(() => place(el, k, .9), 60 + k * 45); });
 }
-window.SS = { get au() { return au; }, decks: () => [deckA, deckB].map(d => ({ paused: d.paused, vol: +d.volume.toFixed(2), t: +d.currentTime.toFixed(1), src: (d.getAttribute('src') || '').split('/').pop().slice(0, 30) })), preloadState: () => preloaded, setSleep, setSleepEndIn: ms => { sleep.endsAt = Date.now() + ms; }, sleepLeft: () => sleep.endsAt ? sleep.endsAt - Date.now() : 0, sleepState: () => ({ mode: sleep.mode, endOfSong: sleep.endOfSong, endsAt: sleep.endsAt }), setCrossfade: v => { st.crossfade = v; save(); }, get filter() { return st.filter; }, setFilter, vibesOf, get deletedIds() { return deletedIds; }, get offlineIds() { return offlineIds; }, get catalog() { return catalog; }, syncOffline, removeSong, restoreSong, refreshCatalog, get lib() { return lib; }, get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, readID3, dominantColor, addFiles, go, pick, play, pause };
+window.SS = { front, get playPos() { return playPos; }, get au() { return au; }, decks: () => [deckA, deckB].map(d => ({ paused: d.paused, vol: +d.volume.toFixed(2), t: +d.currentTime.toFixed(1), src: (d.getAttribute('src') || '').split('/').pop().slice(0, 30) })), preloadState: () => preloaded, setSleep, setSleepEndIn: ms => { sleep.endsAt = Date.now() + ms; }, sleepLeft: () => sleep.endsAt ? sleep.endsAt - Date.now() : 0, sleepState: () => ({ mode: sleep.mode, endOfSong: sleep.endOfSong, endsAt: sleep.endsAt }), setCrossfade: v => { st.crossfade = v; save(); }, get filter() { return st.filter; }, setFilter, vibesOf, get deletedIds() { return deletedIds; }, get offlineIds() { return offlineIds; }, get catalog() { return catalog; }, syncOffline, removeSong, restoreSong, refreshCatalog, get lib() { return lib; }, get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, readID3, dominantColor, addFiles, go, pick, play, pause };
 init();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
