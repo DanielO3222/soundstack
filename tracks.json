@@ -1,7 +1,7 @@
 {
  "app": "SoundStack",
- "version": 22,
- "updated": "2026-12-26T04:34:10Z",
+ "version": 23,
+ "updated": "2026-12-26T15:27:05Z",
  "tracks": [
   {
    "id": "keep-the-beat",
@@ -1130,7 +1130,7 @@
    "artist": "Odisus",
    "style": "Industrial",
    "cover": "covers/never-retreat.jpg",
-   "color": "#cc584c",
+   "color": "#7f6659",
    "duration": 207.6,
    "peaks": [
     0.23,
