@@ -527,11 +527,11 @@ $('#br-back').onclick = e => { e.stopPropagation(); snapToPlaying(); };
 $('#browse').addEventListener('pointerdown', e => e.stopPropagation());
 $('#info').addEventListener('click', () => snapToPlaying());
 
-// ---------- swipe on the stack (v1.3.2: rAF-coalesced 1:1 drag, time-windowed flick velocity, momentum glide into a critically damped snap; playback untouched) ----------
+// ---------- swipe on the stack (v1.3.3: slower, flowing glide; v1.3.2: rAF-coalesced 1:1 drag, time-windowed flick velocity, momentum glide into a critically damped snap; playback untouched) ----------
 let sw = null, glide = 0, glideTarget = null, dragRaf = 0;
 const floatEl = $('#float');
 const caseStep = () => Math.max(56, (geo.W || 180) * .42);   // finger px that moves the stack by one case
-const SPRING_W = 18;   // snap spring frequency (rad/s): settles in ~0.4 s
+const SPRING_W = 9;    // v1.3.3: softer snap spring (rad/s): glides to a gentle stop in ~0.9 s instead of ~0.4 s
 function setMoving(on) { stackEl.classList.toggle('drag', on); floatEl.classList.toggle('still', on); }   // no CSS easing on top of our own animation; pause the idle drift while the finger drives the stack
 function stopGlide() { if (glide) cancelAnimationFrame(glide); glide = 0; glideTarget = null; }
 // critically damped spring toward an integer case, starting from the current position with the current velocity (no speed jump at hand-off)
@@ -544,7 +544,7 @@ function springTo(target, v0) {
   const tick = now => {
     const t = (now - t0) / 1000, e = Math.exp(-SPRING_W * t);
     const y = (y0 + B * t) * e, v = (B - SPRING_W * (y0 + B * t)) * e;
-    if (t > 1.2 || (Math.abs(y) < .0015 && Math.abs(v) < .05)) {
+    if (t > 1.8 || (Math.abs(y) < .02 && Math.abs(v) < .3)) {   // v1.3.3: finish once within ~2px and nearly stopped, so the softer glide ends before the next touch
       glide = 0; glideTarget = null; pos = target; setMoving(false); renderStack(true); updateBrowse(); buzz(6); return;
     }
     pos = target + y; renderStack(true); updateBrowse();
@@ -599,8 +599,8 @@ function releaseVelocity(s, now) {
   let pts = h.filter(q => lastT - q.t <= 100); if (pts.length < 2) pts = h.slice(-2);
   let st = 0, sp = 0; for (const q of pts) { st += q.t; sp += q.p; } st /= pts.length; sp /= pts.length;
   let num = 0, den = 0; for (const q of pts) { num += (q.t - st) * (q.p - sp); den += (q.t - st) * (q.t - st); }
-  if (den < 1e-6) { const a = pts[0], b = pts[pts.length - 1]; return clamp((b.p - a.p) / Math.max(1, b.t - a.t) * 1000, -16, 16); }
-  return clamp(num / den * 1000, -16, 16);   // cases per second
+  if (den < 1e-6) { const a = pts[0], b = pts[pts.length - 1]; return clamp((b.p - a.p) / Math.max(1, b.t - a.t) * 1000, -12, 12); }
+  return clamp(num / den * 1000, -12, 12);   // v1.3.3: cases per second, capped so a hard flick stays controlled
 }
 const swEnd = e => {
   if (!sw || (e.pointerId !== undefined && e.pointerId !== sw.id)) return; const s = sw; sw = null;
@@ -617,8 +617,10 @@ const swEnd = e => {
   const v = releaseVelocity(s, performance.now());
   let target;
   if (Math.abs(v) > 1.6) {   // flick: glide with momentum, then settle on the nearest case
-    const projected = pos + v * 0.28;
+    const projected = pos + v * 0.18;   // v1.3.3: shorter momentum projection so a flick glides a few cases, not many
     target = v > 0 ? Math.ceil(projected - .15) : Math.floor(projected + .15);
+    const MAX_FLICK = 4;   // v1.3.3: a single flick lands at most 4 cases from where the finger let go
+    if (v > 0) target = Math.min(target, Math.floor(pos + MAX_FLICK)); else target = Math.max(target, Math.ceil(pos - MAX_FLICK));
     if (v > 0) target = Math.max(target, Math.ceil(pos - 1e-6)); else target = Math.min(target, Math.floor(pos + 1e-6));
     flingTo(target, v);
   } else springTo(Math.round(pos), v);
