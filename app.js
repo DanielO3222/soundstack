@@ -250,7 +250,8 @@ function renderStack(instant, dur = .6) {
   }
   syncZ();
 }
-function step(dir, dur) { if (!queue.length) return; pos += dir; renderStack(false, dur); if (!picking) buzz(8); }
+function step(dir, dur) { if (!queue.length) return; if (glide) { stopGlide(); pos = Math.round(pos); setMoving(false); } pos += dir;   // v1.3.4: wheel/trackpad during a long glide takes over from the case in front
+  renderStack(false, dur); if (!picking) buzz(8); }
 
 // ---------- now playing UI ----------
 let bgFlip = 0, lastBg = '';
@@ -505,7 +506,10 @@ function playBrowsed() {
   playPos = pos; playingSong = f; loadedId = null;
   showSong(0); play(); badge('Now playing'); updateBrowse();
 }
+// v1.3.4: a button pressed while a flick is still coasting lands the glide on the case it was heading for
+function landGlide() { if (!glide) return; const t = glideTarget; stopGlide(); if (t != null) pos = t; else pos = Math.round(pos); setMoving(false); renderStack(true); updateBrowse(); }
 function queuePlayNext() {
+  landGlide();   // don't let a still-coasting glide carry the stack off the browsed case
   const f = front(), c = cur(); if (!f || !c || f === c) return;
   const fi = lib.indexOf(f), ci = lib.indexOf(c);
   // move the browsed song to right after the playing song in the play order
@@ -521,13 +525,13 @@ function queuePlayNext() {
   updateBrowse(); buzz(10);
   toast('Up next: ' + f.title);
 }
-$('#br-play').onclick = e => { e.stopPropagation(); playBrowsed(); };
+$('#br-play').onclick = e => { e.stopPropagation(); landGlide(); playBrowsed(); };
 $('#br-next').onclick = e => { e.stopPropagation(); queuePlayNext(); };
 $('#br-back').onclick = e => { e.stopPropagation(); snapToPlaying(); };
 $('#browse').addEventListener('pointerdown', e => e.stopPropagation());
 $('#info').addEventListener('click', () => snapToPlaying());
 
-// ---------- swipe on the stack (v1.3.3: slower, flowing glide; v1.3.2: rAF-coalesced 1:1 drag, time-windowed flick velocity, momentum glide into a critically damped snap; playback untouched) ----------
+// ---------- swipe on the stack (v1.3.4: proportional iOS-style friction glide; v1.3.3: slower, flowing glide; v1.3.2: rAF-coalesced 1:1 drag, time-windowed flick velocity, momentum glide into a critically damped snap; playback untouched) ----------
 let sw = null, glide = 0, glideTarget = null, dragRaf = 0;
 const floatEl = $('#float');
 const caseStep = () => Math.max(56, (geo.W || 180) * .42);   // finger px that moves the stack by one case
@@ -553,13 +557,28 @@ function springTo(target, v0) {
   glide = requestAnimationFrame(tick);
 }
 function settleTo(target, dur) { springTo(target, 0); }   // kept for tap / cancel settles
-// flick: one critically damped spring from the release point (with the release velocity) onto the projected case.
-// Continuous velocity at release, no coast-to-snap switch, and it settles in ~0.4 s like the v1.3.1 ease.
-function flingTo(target, v0) {
-  const dir = v0 > 0 ? 1 : -1;
-  // keep the target far enough ahead that the release speed cannot carry the stack past it (no bounce-back)
-  for (let i = 0; i < 12 && (target - pos) * dir < Math.abs(v0) / SPRING_W + .05; i++) target += dir;
-  springTo(target, v0);
+// v1.3.4 flick: iOS UIScrollView-style exponential friction coast that lands exactly on an integer case.
+// pos(t) = target - D*e^(-k t), vel(t) = D*k*e^(-k t), with k = v0 / D so the glide starts at exactly the finger's release speed.
+// Velocity only ever decays (no seam, no bounce-back); how far it goes grows with how hard the swipe was.
+const K_FRIC = 2.6;   // natural friction (1/s): a flick released at v cases/s coasts about v / 2.6 cases
+function coastTo(target, v0) {
+  stopGlide(); glideTarget = target;
+  const D = target - pos;
+  if (Math.abs(D) < 1e-4) { pos = target; glideTarget = null; setMoving(false); renderStack(true); updateBrowse(); return; }
+  let k = v0 / D; if (!(k > 0)) k = K_FRIC;
+  k = clamp(k, 1.6, 5.5);
+  setMoving(true);
+  const t0 = performance.now();
+  const tick = now => {
+    const t = (now - t0) / 1000, e = Math.exp(-k * t);
+    const p = target - D * e, v = D * k * e;
+    if (t > 3.2 || (Math.abs(target - p) < .035 && Math.abs(v) < .2)) {   // v1.3.4: land once within ~0.035 case, before the long invisible tail
+      glide = 0; glideTarget = null; pos = target; setMoving(false); renderStack(true); updateBrowse(); buzz(6); return;
+    }
+    pos = p; renderStack(true); updateBrowse();
+    glide = requestAnimationFrame(tick);
+  };
+  glide = requestAnimationFrame(tick);
 }
 // drag: pointer samples are stored immediately, the stack is redrawn once per animation frame
 function dragPosFor(s, dx, dy) {
@@ -599,8 +618,8 @@ function releaseVelocity(s, now) {
   let pts = h.filter(q => lastT - q.t <= 100); if (pts.length < 2) pts = h.slice(-2);
   let st = 0, sp = 0; for (const q of pts) { st += q.t; sp += q.p; } st /= pts.length; sp /= pts.length;
   let num = 0, den = 0; for (const q of pts) { num += (q.t - st) * (q.p - sp); den += (q.t - st) * (q.t - st); }
-  if (den < 1e-6) { const a = pts[0], b = pts[pts.length - 1]; return clamp((b.p - a.p) / Math.max(1, b.t - a.t) * 1000, -12, 12); }
-  return clamp(num / den * 1000, -12, 12);   // v1.3.3: cases per second, capped so a hard flick stays controlled
+  if (den < 1e-6) { const a = pts[0], b = pts[pts.length - 1]; return clamp((b.p - a.p) / Math.max(1, b.t - a.t) * 1000, -65, 65); }
+  return clamp(num / den * 1000, -65, 65);   // v1.3.4: cases per second; a hard iPhone flick can carry through the whole stack
 }
 const swEnd = e => {
   if (!sw || (e.pointerId !== undefined && e.pointerId !== sw.id)) return; const s = sw; sw = null;
@@ -616,13 +635,11 @@ const swEnd = e => {
   }
   const v = releaseVelocity(s, performance.now());
   let target;
-  if (Math.abs(v) > 1.6) {   // flick: glide with momentum, then settle on the nearest case
-    const projected = pos + v * 0.18;   // v1.3.3: shorter momentum projection so a flick glides a few cases, not many
-    target = v > 0 ? Math.ceil(projected - .15) : Math.floor(projected + .15);
-    const MAX_FLICK = 4;   // v1.3.3: a single flick lands at most 4 cases from where the finger let go
-    if (v > 0) target = Math.min(target, Math.floor(pos + MAX_FLICK)); else target = Math.max(target, Math.ceil(pos - MAX_FLICK));
-    if (v > 0) target = Math.max(target, Math.ceil(pos - 1e-6)); else target = Math.min(target, Math.floor(pos + 1e-6));
-    flingTo(target, v);
+  if (Math.abs(v) > 1.6) {   // flick: glide with momentum proportional to the swipe, then rest on a case
+    // v1.3.4: project the natural friction rest point, round to a case, then coast onto it with matched speed
+    target = Math.round(pos + v / K_FRIC);
+    if (v > 0) target = Math.max(target, Math.floor(pos + 1e-6) + 1); else target = Math.min(target, Math.ceil(pos - 1e-6) - 1);   // a flick always moves at least to the next case
+    coastTo(target, v);
   } else springTo(Math.round(pos), v);
 };
 stage.addEventListener('pointerup', swEnd);
