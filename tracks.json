@@ -1,7 +1,7 @@
 {
  "app": "SoundStack",
- "version": 25,
- "updated": "2026-12-26T15:37:51Z",
+ "version": 26,
+ "updated": "2026-12-26T15:37:52Z",
  "tracks": [
   {
    "id": "keep-the-beat",
@@ -1689,7 +1689,7 @@
    "artist": "Odisus",
    "style": "Cinematic · Electronic",
    "cover": "covers/immortal-love.jpg",
-   "color": "#377aa3",
+   "color": "#334b7f",
    "duration": 219.5,
    "peaks": [
     0.04,
