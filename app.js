@@ -582,8 +582,8 @@ function coastTo(target, v0) {
 }
 // drag: pointer samples are stored immediately, the stack is redrawn once per animation frame
 function dragPosFor(s, dx, dy) {
-  // vertical drags follow the finger 1:1; diagonal drags keep the old up-left = next direction
-  const d = Math.abs(dy) >= Math.abs(dx) ? -dy : (-dx + dy) / 2 * 1.2;
+  // v1.3.5: move cases WITH the finger along the stack's down-left / up-right axis (pull down or left = next, push up or right = prev)
+  const d = dy - dx * 0.65;
   return s.pos0 + d / caseStep();
 }
 function applyDrag() {
