@@ -239,10 +239,45 @@ function predecode(s) {
   if (decoded.has(src)) return;
   const i = new Image(); i.decoding = 'async'; i.src = src; decoded.set(src, i);
   if (i.decode) i.decode().catch(() => {});
-  while (decoded.size > 20) decoded.delete(decoded.keys().next().value);
 }
 // Prepare nearby covers in the direction of travel without decoding the whole library at startup.
 let coverBase = null, coverDir = 1, coversStarted = false;
+// After the first paint, prepare every remaining cover in small batches, including reverse entries.
+let remainingCoversRunning = false, remainingCoversAgain = false, remainingCoversStarted = false;
+async function loadRemainingCovers() {
+  if (!remainingCoversStarted) return;
+  if (remainingCoversRunning) { remainingCoversAgain = true; return; }
+  remainingCoversRunning = true;
+  try {
+    do {
+      remainingCoversAgain = false;
+      const n = queue.length, base = Math.floor(pos), ordered = [];
+      // Alternate backward and forward neighbors, then include any other library songs.
+      for (let d = 1; d <= n; d++) {
+        ordered.push(lib[queue[mod(base - d, n)]], lib[queue[mod(base + d, n)]]);
+      }
+      ordered.push(...lib);
+      const pending = [];
+      const seen = new Set();
+      for (const song of ordered) {
+        if (!song || !song.cover) continue;
+        const src = coverSrc(song.cover);
+        if (!decoded.has(src) && !seen.has(src)) { seen.add(src); pending.push(song); }
+      }
+      let i = 0;
+      const worker = async () => {
+        while (i < pending.length) {
+          const song = pending[i++];
+          predecode(song);
+          const im = decoded.get(coverSrc(song.cover));
+          try { if (im && im.decode) await im.decode(); } catch (e) {}
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    } while (remainingCoversAgain);
+  } finally { remainingCoversRunning = false; }
+}
 function warmCovers(force = false) {
   const n = queue.length; if (!coversStarted || !n) return;
   const base = Math.floor(pos);
@@ -277,7 +312,7 @@ function place(el, k, dur) {
   const o = String(s.o); if (c.o !== o) { el.style.opacity = o; c.o = o; }
   const sh = s.sh.toFixed(3); if (c.sh !== sh) { (el._shade || (el._shade = el.querySelector('.shade'))).style.opacity = sh; c.sh = sh; }   // shade opacity directly (composited) instead of a --sh variable that restyles the subtree
   const fr = Math.abs(k) < .5; if (c.fr !== fr) { el.classList.toggle('front', fr); c.fr = fr; }
-  const hid = s.o <= 0; if (c.hid !== hid) { el.style.visibility = hid ? 'hidden' : ''; el.style.willChange = hid ? 'auto' : 'transform, opacity'; c.hid = hid; }   // fully faded cases are skipped by the compositor
+  const hid = s.o <= 0; if (c.hid !== hid) { el.style.visibility = hid ? 'hidden' : ''; c.hid = hid; }   // fully faded cases are skipped by the compositor
 }
 function syncZ() {   // stacking order only depends on floor(pos); z-index is written only when a card's value changes (new card or floor(pos) moved)
   const b = Math.floor(pos);
@@ -905,17 +940,43 @@ async function refreshCatalog() {
   const before = lib.filter(s => !s.user).map(s => s.id).join('|');
   const keep = cur();
   lib = next.concat(users);
-  warmCovers(true);
+  warmCovers(true); loadRemainingCovers();
   const changed = before !== next.map(s => s.id).join('|');
   if (changed) { rebuildQueue(keep && lib.includes(keep) ? keep : undefined); cards.forEach(el => el.remove()); cards.clear(); renderStack(true); showSong(0); if (!loadedId || !lib.some(s => s.id === loadedId)) { loadedId = null; loadCur(); } renderList(); }
   return changed ? 1 : 0;
 }
 
 let syncing = false;
+// Manual Sync also installs newly published app code and reloads into it when sync finishes.
+const APP_SW_VERSION = 'ss-v1.3.8';
+async function checkAppUpdate() {
+  if (!('serviceWorker' in navigator) || !navigator.onLine || location.protocol === 'file:') return false;
+  try {
+    const r = await fetch('sw.js', { cache: 'no-store' });
+    if (!r.ok) return false;
+    const text = await r.text();
+    const match = text.match(/const\s+VERSION\s*=\s*['"]([^'"]+)['"]/);
+    if (!match || match[1] === APP_SW_VERSION) return false;
+    const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+    await reg.update();
+    const target = 'ss-shell-' + match[1];
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const active = navigator.serviceWorker.controller;
+      if (active && !reg.installing && !reg.waiting && (await caches.keys()).includes(target)) {
+        const c = await caches.open(target);
+        if (await c.match(new URL('app.js', location.href).href)) return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  } catch (e) { console.warn('App update check unavailable', e); }
+  return false;
+}
 async function syncOffline(manual) {
   if (syncing) return;
   if (!canCache) { toast('Offline saving isn’t available in this browser'); return; }
   syncing = true; setPill('busy', 'Checking…', 0);
+  const appUpdate = manual ? checkAppUpdate() : null;
   try {
     await refreshCatalog();
     const todo = missingOffline();
@@ -936,7 +997,13 @@ async function syncOffline(manual) {
     await refreshOfflineIds();
     const n = todo.length - failed;
     toast(failed ? 'Saved ' + n + ' song' + (n === 1 ? '' : 's') + ', ' + failed + ' failed. Tap Sync to retry.' : 'Saved ' + n + ' song' + (n === 1 ? '' : 's') + ' for offline ✓');
-  } finally { syncing = false; updateSyncPill(); renderManage(); }
+  } finally {
+    syncing = false; updateSyncPill(); renderManage();
+    if (appUpdate && await appUpdate) {
+      // Keep the updated app for offline use, then show it now.
+      location.reload();
+    }
+  }
 }
 function setPill(cls, text, p) {
   const b = $('#btn-sync'); if (!b) return;
@@ -1348,6 +1415,10 @@ async function init() {
     stackEl.getBoundingClientRect();   // one layout for the whole entrance instead of one per case
     cards.forEach((el, v) => { const k = v - pos; setTimeout(() => { if (cards.get(v) === el) place(el, v - pos, .45); }, 20 + Math.max(0, Math.min(k, 6)) * 12); });
   }
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    remainingCoversStarted = true;
+    loadRemainingCovers();
+  }));
   mvBootTimer = setTimeout(releaseBootVideo, navigator.onLine ? 900 : 0);
 }
 window.SS = { front, get playPos() { return playPos; }, get au() { return au; }, decks: () => [deckA, deckB].map(d => ({ paused: d.paused, vol: +d.volume.toFixed(2), t: +d.currentTime.toFixed(1), src: (d.getAttribute('src') || '').split('/').pop().slice(0, 30) })), preloadState: () => preloaded, setSleep, setSleepEndIn: ms => { sleep.endsAt = Date.now() + ms; }, sleepLeft: () => sleep.endsAt ? sleep.endsAt - Date.now() : 0, sleepState: () => ({ mode: sleep.mode, endOfSong: sleep.endOfSong, endsAt: sleep.endsAt }), setCrossfade: v => { st.crossfade = v; save(); }, get filter() { return st.filter; }, setFilter, vibesOf, get deletedIds() { return deletedIds; }, get offlineIds() { return offlineIds; }, get catalog() { return catalog; }, syncOffline, removeSong, restoreSong, refreshCatalog, get lib() { return lib; }, mvState: () => ({ src: mvSrc, pref: mvPref, on: mvTheaterOn(), failed: [...mvFailed], muted: mv.muted, paused: mv.paused, t: mv.currentTime, rs: mv.readyState }), get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, readID3, dominantColor, addFiles, go, pick, play, pause };
