@@ -270,7 +270,11 @@ header { padding: 0 14px 0 20px; }
 #bg { z-index: -1; }
 body.mv-on #float, body.mv-on #glow { opacity: 0; transition: opacity .35s ease; pointer-events: none; }
 #float, #glow { transition: opacity .35s ease; }
-body.mv-on #stage { pointer-events: none; }
+/* Remove the whole 3D stack on iOS WebKit, while keeping the stage available for swipes and layout. */
+body.mv-on #stage { pointer-events: auto; }
+body.mv-on #stack { display: none !important; }
+body.mv-on #float, body.mv-on #float * { visibility: hidden !important; pointer-events: none !important; }
+body:not(.mv-on).mv-browsing #float { transition: none; }
 body.mv-on #browse { display: none; }
 body.mv-on #now #title, body.mv-on #now #meta, body.mv-on .times { text-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 14px rgba(0,0,0,.6); }
 body.mv-on .brand { opacity: .85; text-shadow: 0 1px 3px rgba(0,0,0,.8); }

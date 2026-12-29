@@ -226,6 +226,7 @@ function slotTf(k) {
   return { t: `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,${z.toFixed(1)}px) rotateY(34deg) rotateX(-4deg) rotateZ(${rz}deg)`, o, sh };
 }
 const pool = [], decoded = new Map();
+let videoBrowseReady = false, videoBrowseAway = false;
 const coverRevisions = new Map();
 function coverKey(src) { const u = new URL(src, location.href); u.search = ''; u.hash = ''; return u.href; }
 function coverSrc(src) {
@@ -338,6 +339,7 @@ function renderStack(instant, dur = .6) {
     if (v < base && pos === base && instant) { el.remove(); cards.delete(v); }
   }
   syncZ(); warmCovers();
+  if (videoBrowseReady) syncVideoBrowse();
 }
 function step(dir, dur) { if (!queue.length) return; if (glide) { stopGlide(); pos = Math.round(pos); setMoving(false); } pos += dir;   // v1.3.4: wheel/trackpad during a long glide takes over from the case in front
   renderStack(false, dur); if (!picking) buzz(8); }
@@ -592,6 +594,7 @@ function snapToPlaying() {
   pos = Math.round(pos); stopGlide(); setMoving(false); const n = queue.length, fwd = mod(playPos - pos, n), back = fwd - n;
   const d = Math.abs(back) < fwd ? back : fwd;
   if (d) { pos += d; renderStack(false, .6); }
+  if (videoBrowseReady && !d) renderStack(true);
   updateBrowse();
 }
 function playBrowsed() {
@@ -706,7 +709,7 @@ stage.addEventListener('pointerdown', e => {
   const caught = !!glide;
   if (glide) { stopGlide(); setMoving(true); }
   const now = pointerTime(e);
-  sw = { id: e.pointerId, x: e.clientX, y: e.clientY, pos0: pos, pend: pos, moved: false, caught, hist: [{ p: pos, t: now }] };
+  sw = { id: e.pointerId, x: e.clientX, y: e.clientY, pos0: pos, pend: pos, moved: false, caught, fromVideo: document.body.classList.contains('mv-on'), hist: [{ p: pos, t: now }] };
   try { stage.setPointerCapture(e.pointerId); } catch (err) {}
 });
 stage.addEventListener('pointermove', e => {
@@ -714,7 +717,10 @@ stage.addEventListener('pointermove', e => {
   const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
   sw.dx = dx; sw.dy = dy;
   if (!sw.moved && Math.hypot(dx, dy) < 6) return;
-  if (!sw.moved) { sw.moved = true; setMoving(true); }
+  if (!sw.moved) {
+    sw.moved = true; setMoving(true);
+    if (sw.fromVideo) { videoBrowseAway = true; updateVideo(); }
+  }
   sw.pend = dragPosFor(sw, dx, dy);
   const now = pointerTime(e); sw.hist.push({ p: sw.pend, t: now }); while (sw.hist.length > 2 && now - sw.hist[0].t > 120) sw.hist.shift();
   if (!dragRaf) dragRaf = requestAnimationFrame(applyDrag);
@@ -738,7 +744,7 @@ const swEnd = e => {
   const dx = e.clientX - s.x, dy = e.clientY - s.y, dist = Math.hypot(dx, dy);
   if (!s.moved || dist < 10) {
     if (Math.abs(pos - Math.round(pos)) > 1e-3) springTo(Math.round(pos), 0); else { setMoving(false); renderStack(true); }
-    if (s.caught) return;   // this touch only stopped a moving stack
+    if (s.caught || s.fromVideo) return;   // catching a glide or tapping the video does not change playback
     const hit = document.elementFromPoint(e.clientX, e.clientY); const t = hit && hit.closest && hit.closest('.case');  /* pointer capture retargets e.target to the stage */
     if (t && t.classList.contains('front')) { if (browsingAway()) playBrowsed(); else toggle(); }
     return;
@@ -948,7 +954,7 @@ async function refreshCatalog() {
 
 let syncing = false;
 // Manual Sync also installs newly published app code and reloads into it when sync finishes.
-const APP_SW_VERSION = 'ss-v1.3.8';
+const APP_SW_VERSION = 'ss-v1.3.9';
 async function checkAppUpdate() {
   if (!('serviceWorker' in navigator) || !navigator.onLine || location.protocol === 'file:') return false;
   try {
@@ -1474,14 +1480,28 @@ async function mvLoad(path) {
   mvSrc = path; muteMv(); mv.src = path;
   mv.addEventListener('loadedmetadata', () => { if (mvSrc === path) { mvSeek(true); mvFollowPlay(); } }, { once: true });
 }
+function syncVideoBrowse() {
+  if (!mvVideoOf(cur())) return;
+  const resting = !sw || !sw.moved;
+  const atVideo = !browsingAway() && Math.abs(pos - Math.round(pos)) < .001;
+  if (!videoBrowseAway) {
+    if (!atVideo) { videoBrowseAway = true; updateVideo(); }
+  } else if (atVideo && resting && !glide && !picking) {
+    videoBrowseAway = false; updateVideo();
+  }
+}
 function updateVideo() {
   const s = cur(), path = mvVideoOf(s);
   const key = s ? s.id : null;
-  if (key !== mvSongKey) { mvSongKey = key; mvPref = 'video'; }   // a video song starts in Video view
+  if (key !== mvSongKey) {
+    mvSongKey = key; mvPref = 'video';   // a video song starts in Video view
+    videoBrowseAway = browsingAway() || Math.abs(pos - Math.round(pos)) >= .001;
+  }
   const avail = !!path;
   mvToggle.hidden = !avail;
-  const on = avail && mvPref === 'video';
+  const on = avail && mvPref === 'video' && !videoBrowseAway;
   document.body.classList.toggle('mv-on', on);
+  document.body.classList.toggle('mv-browsing', avail && mvPref === 'video' && videoBrowseAway);
   theater.classList.toggle('on', on);
   mvToggle.querySelectorAll('button').forEach(b => { const a = (b.dataset.mv === 'video') === on; b.classList.toggle('on', a); b.setAttribute('aria-pressed', String(a)); });
   const bm = $('#badge-mv'); if (bm) bm.hidden = !(s && s.video);
@@ -1492,10 +1512,18 @@ function updateVideo() {
   }
   else { mvSeek(false); mvFollowPlay(); }
 }
+videoBrowseReady = true;
 mv.addEventListener('error', () => { if (mvSrc) mvFail(mvSrc); });
 mvToggle.addEventListener('click', e => {
   const b = e.target.closest('button[data-mv]'); if (!b) return;
-  mvPref = b.dataset.mv; if (mvBootPending && mvPref === 'video') releaseBootVideo(); else updateVideo(); if (mvPref === 'video') mvSeek(true); mvFollowPlay(); buzz(8);
+  mvPref = b.dataset.mv;
+  if (mvPref === 'video') {
+    landGlide();
+    if (browsingAway() || Math.abs(pos - Math.round(pos)) >= .001) snapToPlaying();
+    videoBrowseAway = false;
+  }
+  layout(); renderStack(true);
+  if (mvBootPending && mvPref === 'video') releaseBootVideo(); else updateVideo(); if (mvPref === 'video') mvSeek(true); mvFollowPlay(); buzz(8);
 });
 mvToggle.addEventListener('pointerdown', e => e.stopPropagation());
 onDecks('play', mvFollowPlay); onDecks('playing', mvFollowPlay); onDecks('pause', mvFollowPlay); onDecks('ended', mvFollowPlay);
