@@ -279,12 +279,6 @@ body.mv-on #browse { display: none; }
 body.mv-on #now #title, body.mv-on #now #meta, body.mv-on .times { text-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 14px rgba(0,0,0,.6); }
 body.mv-on .brand { opacity: .85; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
 body.mv-on .ic.tb { background: rgba(10,10,14,.42); }
-.mv-toggle { position: relative; z-index: 4; align-self: center; display: inline-flex; gap: 2px; margin: 2px auto 0; padding: 3px; border-radius: 18px; background: rgba(12,12,18,.55); border: 1px solid rgba(255,255,255,.16); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 6px 20px rgba(0,0,0,.3); }
-.mv-toggle[hidden] { display: none; }
-.mv-toggle button { height: 28px; padding: 0 12px; border-radius: 14px; display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 680; color: rgba(255,255,255,.72); transition: background .2s, color .2s; }
-.mv-toggle button svg { width: 14px; height: 14px; }
-.mv-toggle button.on { background: rgba(255,255,255,.92); color: #0b0b10; }
-.mv-toggle button:active { transform: scale(.95); }
 .mvb { display: inline-block; margin-left: 6px; padding: 1px 5px 0; height: 15px; line-height: 14px; border-radius: 4px; font-size: 9.5px; font-weight: 800; letter-spacing: .08em; vertical-align: 1px; color: #fff; background: color-mix(in srgb, var(--accent) 55%, rgba(255,255,255,.12)); border: 1px solid rgba(255,255,255,.35); font-style: normal; }
 .mvb[hidden] { display: none; }
 #badge .mvb { margin-left: 2px; height: 14px; line-height: 13px; }
@@ -310,3 +304,19 @@ body.mv-on .ic.tb { background: rgba(10,10,14,.42); }
 #stack.drag .case, #stack.drag .case .shade { transition: none; }   /* finger and momentum drive the cases directly; no CSS easing lag */
 .case { will-change: transform, opacity; -webkit-backface-visibility: hidden; backface-visibility: hidden; }
 #float.still { animation-play-state: paused; }   /* hold the idle drift while dragging / gliding so the stack tracks the finger exactly */
+
+/* v1.3.10: full-viewport video; the in-app mode also works on iPhone */
+#mv-expand { position: fixed; z-index: 8; right: calc(env(safe-area-inset-right, 0px) + 16px); top: calc(env(safe-area-inset-top, 0px) + 116px); width: 42px; height: 42px; border-radius: 50%; border: 1px solid rgba(255,255,255,.2); background: rgba(10,10,14,.55); color: #fff; display: grid; place-items: center; padding: 0; }
+#mv-expand[hidden], #mv-full[hidden], #mv-full-controls[hidden] { display: none !important; }
+#mv-expand svg, #mv-full svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+body.mv-full > :not(#theater):not(#mv-full):not(audio):not(script), body.mv-full #app, body.mv-full #app * { visibility: hidden !important; pointer-events: none !important; }
+body.mv-full #app { opacity: 0 !important; }
+body.mv-full #theater { position: fixed; inset: 0; z-index: 1000; opacity: 1; visibility: visible; }
+body.mv-full #theater video { width: 100%; height: 100%; object-fit: cover; }
+body.mv-full #theater .mv-scrim { display: none; }
+#mv-full { position: fixed; inset: 0; z-index: 1001; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; background: transparent; }
+#mv-full-controls { position: absolute; inset: 0; pointer-events: none; }
+#mv-full-controls button { position: absolute; pointer-events: auto; width: 52px; height: 52px; border-radius: 50%; border: 1px solid rgba(255,255,255,.22); background: rgba(10,10,14,.62); color: #fff; display: grid; place-items: center; padding: 0; }
+#mv-full-controls #mv-full-play { left: 50%; top: 50%; transform: translate(-50%, -50%); width: 64px; height: 64px; }
+#mv-full-controls #mv-full-exit { right: calc(env(safe-area-inset-right, 0px) + 16px); top: calc(env(safe-area-inset-top, 0px) + 16px); }
+#mv-full-controls #mv-full-play svg { fill: currentColor; stroke: none; }

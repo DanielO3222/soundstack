@@ -226,7 +226,7 @@ function slotTf(k) {
   return { t: `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,${z.toFixed(1)}px) rotateY(34deg) rotateX(-4deg) rotateZ(${rz}deg)`, o, sh };
 }
 const pool = [], decoded = new Map();
-let videoBrowseReady = false, videoBrowseAway = false;
+let videoBrowseReady = false, videoBrowseAway = false, fullVideo = false;
 const coverRevisions = new Map();
 function coverKey(src) { const u = new URL(src, location.href); u.search = ''; u.hash = ''; return u.href; }
 function coverSrc(src) {
@@ -602,6 +602,7 @@ function playBrowsed() {
   if (f.pending) { toast('Add this song’s MP3: in Suno tap ⋯ → Download → MP3, then tap ＋'); return; }
   abortCrossfade(); { const idle = au === deckA ? deckB : deckA; if (!idle.paused) idle.pause(); }
   playPos = pos; playingSong = f; loadedId = null;
+  if (f.video) { mvPref = 'video'; videoBrowseAway = false; }
   showSong(0); play(); badge('Now playing'); updateBrowse();
 }
 // v1.3.4: a button pressed while a flick is still coasting lands the glide on the case it was heading for
@@ -833,6 +834,7 @@ function jumpTo(s) {
   if (k < 0) { st.favOnly = false; st.filter = 'all'; save(); syncModes(); renderVibes(); rebuildQueue(s); renderStack(false); k = queue.indexOf(lib.indexOf(s)); }
   const n = queue.length, fwd = mod(k - pos, n); if (fwd) { pos += fwd; renderStack(false, .6); }
   playPos = pos; playingSong = cur(); loadedId = null;
+  if (s && s.video) { mvPref = 'video'; videoBrowseAway = false; }
   showSong(1); play(); updateBrowse();
 }
 
@@ -954,7 +956,7 @@ async function refreshCatalog() {
 
 let syncing = false;
 // Manual Sync also installs newly published app code and reloads into it when sync finishes.
-const APP_SW_VERSION = 'ss-v1.3.9';
+const APP_SW_VERSION = 'ss-v1.3.10';
 async function checkAppUpdate() {
   if (!('serviceWorker' in navigator) || !navigator.onLine || location.protocol === 'file:') return false;
   try {
@@ -1181,9 +1183,24 @@ function renderVibes() {
     const b = document.createElement('button'); b.className = 'vpill' + (key === 'favs' ? ' fav' : '');
     const on = key === 'all' ? f === 'all' : key === 'favs' ? f === 'favs' : f.toLowerCase() === key.slice(2).toLowerCase();
     if (on) b.classList.add('on'); b.dataset.f = key; b.textContent = label; row.appendChild(b);
+    if (key === 'all' && lib.some(song => song.video)) {
+      const v = document.createElement('button'); v.type = 'button'; v.id = 'mv-video-pill';
+      v.className = 'vpill'; v.textContent = 'Video'; v.setAttribute('aria-pressed', 'false');
+      row.appendChild(v);
+    }
   }
+  if (videoBrowseReady) markVideoPill(document.body.classList.contains('mv-on'));
 }
-$('#vibes').addEventListener('click', e => { const b = e.target.closest('.vpill'); if (!b) return; const k = b.dataset.f; setFilter(k.startsWith('v:') ? k.slice(2) : k); });
+$('#vibes').addEventListener('click', e => {
+  const b = e.target.closest('.vpill'); if (!b) return;
+  if (b.id === 'mv-video-pill') { toggleVideoPill(); return; }
+  const k = b.dataset.f;
+  const leaveVideo = !picking && (document.body.classList.contains('mv-on') || document.body.classList.contains('mv-browsing'));
+  setFilter(k.startsWith('v:') ? k.slice(2) : k);
+  if (leaveVideo) {
+    mvPref = 'cases'; layout(); renderStack(true); updateVideo();
+  }
+});
 function setFilter(f) {
   if (picking) return;
   const was = !au.paused, before = cur();
@@ -1429,7 +1446,24 @@ async function init() {
 }
 window.SS = { front, get playPos() { return playPos; }, get au() { return au; }, decks: () => [deckA, deckB].map(d => ({ paused: d.paused, vol: +d.volume.toFixed(2), t: +d.currentTime.toFixed(1), src: (d.getAttribute('src') || '').split('/').pop().slice(0, 30) })), preloadState: () => preloaded, setSleep, setSleepEndIn: ms => { sleep.endsAt = Date.now() + ms; }, sleepLeft: () => sleep.endsAt ? sleep.endsAt - Date.now() : 0, sleepState: () => ({ mode: sleep.mode, endOfSong: sleep.endOfSong, endsAt: sleep.endsAt }), setCrossfade: v => { st.crossfade = v; save(); }, get filter() { return st.filter; }, setFilter, vibesOf, get deletedIds() { return deletedIds; }, get offlineIds() { return offlineIds; }, get catalog() { return catalog; }, syncOffline, removeSong, restoreSong, refreshCatalog, get lib() { return lib; }, mvState: () => ({ src: mvSrc, pref: mvPref, on: mvTheaterOn(), failed: [...mvFailed], muted: mv.muted, paused: mv.paused, t: mv.currentTime, rs: mv.readyState }), get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, readID3, dominantColor, addFiles, go, pick, play, pause };
 // ======================= v1.3.1: music videos (muted <video> synced to the <audio> master clock) =======================
-const mv = $('#mv'), theater = $('#theater'), mvToggle = $('#mv-toggle');
+const mv = $('#mv'), theater = $('#theater');
+function markVideoPill(on) {
+  const row = $('#vibes'); let pill = $('#mv-video-pill');
+  const exists = lib.some(song => !!song.video);
+  if (!pill && exists && row) {
+    const all = row.querySelector('.vpill[data-f="all"]');
+    pill = document.createElement('button'); pill.type = 'button'; pill.id = 'mv-video-pill';
+    pill.className = 'vpill'; pill.textContent = 'Video';
+    if (all) all.after(pill); else row.prepend(pill);
+  }
+  if (pill && !exists) { pill.remove(); pill = null; }
+  if (pill) { pill.classList.toggle('on', on); pill.setAttribute('aria-pressed', String(on)); }
+  if (row) row.querySelectorAll('.vpill[data-f]').forEach(b => {
+    const k = b.dataset.f, f = st.filter || 'all';
+    const active = k === 'all' ? f === 'all' : k === 'favs' ? f === 'favs' : f.toLowerCase() === k.slice(2).toLowerCase();
+    b.classList.toggle('on', !on && active);
+  });
+}
 const mvFailed = new Set();     // video paths that failed to load (offline / missing): fall back to the CD cases
 let mvPref = 'video';           // 'video' | 'cases' — the user's choice while a video song plays
 let mvSongKey = null, mvSrc = '', mvLoading = 0;
@@ -1498,12 +1532,13 @@ function updateVideo() {
     videoBrowseAway = browsingAway() || Math.abs(pos - Math.round(pos)) >= .001;
   }
   const avail = !!path;
-  mvToggle.hidden = !avail;
   const on = avail && mvPref === 'video' && !videoBrowseAway;
   document.body.classList.toggle('mv-on', on);
   document.body.classList.toggle('mv-browsing', avail && mvPref === 'video' && videoBrowseAway);
   theater.classList.toggle('on', on);
-  mvToggle.querySelectorAll('button').forEach(b => { const a = (b.dataset.mv === 'video') === on; b.classList.toggle('on', a); b.setAttribute('aria-pressed', String(a)); });
+  markVideoPill(on);
+  $('#mv-expand').hidden = !on;
+  if (!on && fullVideo) exitFullVideo();
   const bm = $('#badge-mv'); if (bm) bm.hidden = !(s && s.video);
   if (!avail) { mvDrop(); return; }
   if (mvSrc !== path) {
@@ -1514,18 +1549,102 @@ function updateVideo() {
 }
 videoBrowseReady = true;
 mv.addEventListener('error', () => { if (mvSrc) mvFail(mvSrc); });
-mvToggle.addEventListener('click', e => {
-  const b = e.target.closest('button[data-mv]'); if (!b) return;
-  mvPref = b.dataset.mv;
-  if (mvPref === 'video') {
-    landGlide();
-    if (browsingAway() || Math.abs(pos - Math.round(pos)) >= .001) snapToPlaying();
-    videoBrowseAway = false;
+function toggleVideoPill() {
+  if (picking) return;
+  if (document.body.classList.contains('mv-on')) {
+    mvPref = 'cases';
+    layout(); renderStack(true); updateVideo(); buzz(8);
+    return;
   }
+  const c = cur();
+  const target = c && c.video ? c : lib.find(song => song.video && !song.pending);
+  if (!target) return;
+  stopGlide(); setMoving(false);
+  // A previous offline attempt may now succeed.
+  if (navigator.onLine && target.video) mvFailed.delete(target.video);
+  if (c !== target) {
+    jumpTo(target);   // play is called synchronously within the tap
+  } else {
+    if (browsingAway() || Math.abs(pos - Math.round(pos)) >= .001) snapToPlaying();
+    if (au.paused) play();
+  }
+  mvSongKey = target.id;
+  mvPref = 'video'; videoBrowseAway = false;
   layout(); renderStack(true);
-  if (mvBootPending && mvPref === 'video') releaseBootVideo(); else updateVideo(); if (mvPref === 'video') mvSeek(true); mvFollowPlay(); buzz(8);
+  if (mvBootPending) releaseBootVideo(); else updateVideo();
+  mvSeek(true); mvFollowPlay(); buzz(8);
+}
+
+const fullVideoEl = $('#mv-full'), fullControls = $('#mv-full-controls');
+let fullTimer = 0, fullTouch = null, fullNative = false;
+function syncFullPlay() {
+  const b = $('#mv-full-play'), paused = au.paused;
+  b.setAttribute('aria-label', paused ? 'Play' : 'Pause');
+  b.innerHTML = paused
+    ? '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M7 5h3v14H7zM14 5h3v14h-3z" fill="currentColor" stroke="none"/></svg>';
+}
+function showFullControls(on) {
+  clearTimeout(fullTimer); fullTimer = 0;
+  fullControls.hidden = !on;
+  if (on) { syncFullPlay(); fullTimer = setTimeout(() => showFullControls(false), 3000); }
+}
+function enterFullVideo() {
+  if (!document.body.classList.contains('mv-on') || fullVideo) return;
+  fullVideo = true;
+  document.body.classList.add('mv-full');
+  fullVideoEl.hidden = false;
+  showFullControls(false);
+  if (mvBootPending) releaseBootVideo();
+  const el = document.documentElement;
+  if (document.fullscreenEnabled && el.requestFullscreen) {
+    try {
+      fullNative = true;
+      const p = el.requestFullscreen();
+      if (p && p.catch) p.catch(() => { fullNative = false; });
+    } catch (e) { fullNative = false; }
+  }
+}
+function exitFullVideo() {
+  if (!fullVideo) return;
+  fullVideo = false; fullTouch = null;
+  showFullControls(false);
+  fullVideoEl.hidden = true;
+  document.body.classList.remove('mv-full');
+  if (fullNative && document.fullscreenElement && document.exitFullscreen) {
+    try { const p = document.exitFullscreen(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  }
+  fullNative = false;
+  if (geo.W) { layout(); renderStack(true); }
+}
+$('#mv-expand').addEventListener('click', enterFullVideo);
+fullVideoEl.addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  if (e.target.closest('button')) { fullTouch = null; return; }
+  fullTouch = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
 });
-mvToggle.addEventListener('pointerdown', e => e.stopPropagation());
+fullVideoEl.addEventListener('pointermove', e => {
+  e.stopPropagation();
+  if (fullTouch && Math.hypot(e.clientX - fullTouch.x, e.clientY - fullTouch.y) > 10) fullTouch.moved = true;
+});
+fullVideoEl.addEventListener('pointerup', e => {
+  e.stopPropagation();
+  const t = fullTouch; fullTouch = null;
+  if (t && t.id === e.pointerId && !t.moved && Math.hypot(e.clientX - t.x, e.clientY - t.y) <= 10)
+    showFullControls(fullControls.hidden);
+});
+fullVideoEl.addEventListener('pointercancel', () => { fullTouch = null; });
+fullVideoEl.addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+$('#mv-full-play').addEventListener('click', e => {
+  e.stopPropagation(); toggle(); syncFullPlay(); showFullControls(true);
+});
+$('#mv-full-exit').addEventListener('click', e => { e.stopPropagation(); exitFullVideo(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && fullVideo) exitFullVideo(); });
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && fullVideo && fullNative) { fullNative = false; exitFullVideo(); }
+});
+onDecks('play', () => { if (fullVideo) syncFullPlay(); });
+onDecks('pause', () => { if (fullVideo) syncFullPlay(); });
 onDecks('play', mvFollowPlay); onDecks('playing', mvFollowPlay); onDecks('pause', mvFollowPlay); onDecks('ended', mvFollowPlay);
 onDecks('seeked', () => mvSeek(true));
 onDecks('seeking', () => mvSeek(true));
