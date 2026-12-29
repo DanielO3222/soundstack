@@ -226,7 +226,38 @@ function slotTf(k) {
   return { t: `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,${z.toFixed(1)}px) rotateY(34deg) rotateX(-4deg) rotateZ(${rz}deg)`, o, sh };
 }
 const pool = [], decoded = new Map();
-function predecode(s) { if (!s.cover || decoded.has(s.cover)) return; const i = new Image(); i.src = s.cover; decoded.set(s.cover, i); if (i.decode) i.decode().catch(() => {}); }   // keeps covers decoded so shuffles never stall on an image
+const coverRevisions = new Map();
+function coverKey(src) { const u = new URL(src, location.href); u.search = ''; u.hash = ''; return u.href; }
+function coverSrc(src) {
+  if (!src || !coverRevisions.size || /^(blob:|data:)/.test(src)) return src;
+  const rev = coverRevisions.get(coverKey(src));
+  return rev ? src + (src.includes('?') ? '&' : '?') + 'cover=' + rev : src;
+}
+function predecode(s) {
+  if (!s.cover) return;
+  const src = coverSrc(s.cover);
+  if (decoded.has(src)) return;
+  const i = new Image(); i.decoding = 'async'; i.src = src; decoded.set(src, i);
+  if (i.decode) i.decode().catch(() => {});
+  while (decoded.size > 20) decoded.delete(decoded.keys().next().value);
+}
+// Prepare nearby covers in the direction of travel without decoding the whole library at startup.
+let coverBase = null, coverDir = 1, coversStarted = false;
+function warmCovers(force = false) {
+  const n = queue.length; if (!coversStarted || !n) return;
+  const base = Math.floor(pos);
+  if (!force && base === coverBase) return;
+  if (coverBase !== null && base !== coverBase) coverDir = base > coverBase ? 1 : -1;
+  coverBase = base;
+  const order = [0];
+  for (let i = 1; i <= 12; i++) order.push(i * coverDir);
+  for (let i = 1; i <= 4; i++) order.push(-i * coverDir);
+  const seen = new Set();
+  for (const d of order) {
+    const song = lib[queue[mod(base + d, n)]];
+    if (song && song.cover && !seen.has(song.cover)) { seen.add(song.cover); predecode(song); }
+  }
+}
 function makeCard(song) {
   const reuse = pool.pop(); if (reuse) { setCardSong(reuse, song); return reuse; }
   const el = document.createElement('div'); el.className = 'case';
@@ -235,7 +266,7 @@ function makeCard(song) {
 }
 function setCardSong(el, song) {
   if (el._song === song) return; el._song = song;
-  const img = el.querySelector('img'); img.src = song.cover || ''; el.style.setProperty('--sc', song.color || '#888'); el.dataset.title = song.title;
+  const img = el._img || (el._img = el.querySelector('img')); img.src = coverSrc(song.cover) || ''; el.style.setProperty('--sc', song.color || '#888'); el.dataset.title = song.title;
   const cap = el.querySelector('.case-cap'); if (cap) { cap.querySelector('b').textContent = song.title || ''; cap.querySelector('span').textContent = [song.artist, song.duration ? fmt(song.duration) : ''].filter(Boolean).join('  ·  '); }
 }
 // v1.3.2: write a style only when its value actually changed (fewer style recalcs per frame on iOS Safari)
@@ -246,7 +277,7 @@ function place(el, k, dur) {
   const o = String(s.o); if (c.o !== o) { el.style.opacity = o; c.o = o; }
   const sh = s.sh.toFixed(3); if (c.sh !== sh) { (el._shade || (el._shade = el.querySelector('.shade'))).style.opacity = sh; c.sh = sh; }   // shade opacity directly (composited) instead of a --sh variable that restyles the subtree
   const fr = Math.abs(k) < .5; if (c.fr !== fr) { el.classList.toggle('front', fr); c.fr = fr; }
-  const hid = s.o <= 0; if (c.hid !== hid) { el.style.visibility = hid ? 'hidden' : ''; c.hid = hid; }   // fully faded cases are skipped by the compositor
+  const hid = s.o <= 0; if (c.hid !== hid) { el.style.visibility = hid ? 'hidden' : ''; el.style.willChange = hid ? 'auto' : 'transform, opacity'; c.hid = hid; }   // fully faded cases are skipped by the compositor
 }
 function syncZ() {   // stacking order only depends on floor(pos); z-index is written only when a card's value changes (new card or floor(pos) moved)
   const b = Math.floor(pos);
@@ -258,7 +289,7 @@ function renderStack(instant, dur = .6) {
   const base = Math.floor(pos), want = new Set(); for (let v = base - 1; v < base + VISIBLE; v++) want.add(v);   // base-1: the case sliding out in front
   cards.forEach((el, v) => { if (!want.has(v)) {
     cards.delete(v); const k = v < pos ? -1 : VISIBLE;
-    if (instant) { el.remove(); return; }
+    if (instant) { el.remove(); if (pool.length < 18) pool.push(el); return; }
     place(el, k, dur); setTimeout(() => { el.remove(); if (pool.length < 8) pool.push(el); }, dur * 1000 + 60);
   } });
   for (let v = base - 1; v < base + VISIBLE; v++) {
@@ -271,7 +302,7 @@ function renderStack(instant, dur = .6) {
     place(el, v - pos, instant ? 0 : dur);
     if (v < base && pos === base && instant) { el.remove(); cards.delete(v); }
   }
-  syncZ();
+  syncZ(); warmCovers();
 }
 function step(dir, dur) { if (!queue.length) return; if (glide) { stopGlide(); pos = Math.round(pos); setMoving(false); } pos += dir;   // v1.3.4: wheel/trackpad during a long glide takes over from the case in front
   renderStack(false, dur); if (!picking) buzz(8); }
@@ -281,7 +312,7 @@ let bgFlip = 0, lastBg = '';
 function setBg(song) {
   const key = song.cover + song.color; if (key === lastBg) return; lastBg = key;
   const nx = $('#bg' + (bgFlip ^ 1)), old = $('#bg' + bgFlip); bgFlip ^= 1;
-  nx.style.setProperty('--img', song.cover ? `url("${song.cover}")` : 'none'); nx.style.setProperty('--c', song.color || '#444');
+  nx.style.setProperty('--img', song.cover ? `url("${coverSrc(song.cover)}")` : 'none'); nx.style.setProperty('--c', song.color || '#444');
   nx.classList.add('on'); old.classList.remove('on');
   document.documentElement.style.setProperty('--accent', song.color || '#6a5cff');
   document.querySelector('meta[name=theme-color]').content = song.color ? `color-mix(in srgb, ${song.color} 30%, #000)` : '#0b0b10';
@@ -328,7 +359,12 @@ async function prepareOfflineSrc(s) {
 function play() {
   const s = cur(); if (!s) return;
   if (s.pending) { toast('Add this song’s MP3: in Suno tap ⋯ → Download → MP3, then tap ＋'); return; }
-  loadCur(); userPaused = false; if (!sleep.fading) { setDeckVolume(deckA, 1); setDeckVolume(deckB, 1); } const p = au.play(); if (p && p.catch) p.catch(e => { if (e.name !== 'AbortError') { userPaused = true; syncPlay(); } });
+  loadCur(); userPaused = false; if (!sleep.fading) { setDeckVolume(deckA, 1); setDeckVolume(deckB, 1); } const p = au.play();
+  if (mvBootPending) {
+    clearTimeout(mvBootTimer);
+    au.addEventListener('playing', releaseBootVideo, { once: true });
+    mvBootTimer = setTimeout(releaseBootVideo, 1500);
+  } if (p && p.catch) p.catch(e => { if (e.name !== 'AbortError') { userPaused = true; syncPlay(); } });
 }
 function followFront(wasPlaying) { const s = cur(); if (!s || s.id === loadedId) return; if (wasPlaying && !s.pending) play(); else { au.pause(); loadCur(); } }
 function pause() { userPaused = true; if (sleep.fading) { cancelFade(); setDeckVolume(deckA, 1); setDeckVolume(deckB, 1); } au.pause(); deckA.pause(); deckB.pause(); }
@@ -398,7 +434,7 @@ function updateSession() {
   const s = cur(); if (!s || !('mediaSession' in navigator)) return;
   try {
     navigator.mediaSession.metadata = new MediaMetadata({ title: s.title, artist: s.artist || 'Odisus', album: 'SoundStack',
-      artwork: s.cover ? [{ src: s.user ? s.cover : absUrl(s.cover), sizes: '600x600', type: 'image/jpeg' }] : [] });
+      artwork: s.cover ? [{ src: s.user ? s.cover : absUrl(coverSrc(s.cover)), sizes: '600x600', type: 'image/jpeg' }] : [] });
   } catch (e) {}
 }
 if ('mediaSession' in navigator) {
@@ -738,7 +774,7 @@ function renderList() {
   if (!items.length) { ul.innerHTML = '<li class="none">No songs match</li>'; return; }
   for (const [s, i] of items) {
     const li = document.createElement('li'); li.dataset.i = i; if (cur() === s) li.classList.add('cur');
-    li.innerHTML = `<img alt="" src="${s.cover || ''}"><div class="lt"><b></b><span></span></div><button class="lh${st.favs.includes(s.id) ? ' on' : ''}" aria-label="Favorite">${heartSvg}</button><button class="ldl" aria-label="Remove song" title="Remove">${trashSvg}</button>`;
+    li.innerHTML = `<img alt="" src="${coverSrc(s.cover) || ''}"><div class="lt"><b></b><span></span></div><button class="lh${st.favs.includes(s.id) ? ' on' : ''}" aria-label="Favorite">${heartSvg}</button><button class="ldl" aria-label="Remove song" title="Remove">${trashSvg}</button>`;
     li.querySelector('b').textContent = s.title; if (s.video) { const m = document.createElement('i'); m.className = 'mvb'; m.textContent = 'MV'; m.title = 'Music video'; li.querySelector('b').appendChild(m); } li.querySelector('span').textContent = [s.duration ? fmt(s.duration) : '', s.pending ? 'MP3 not added yet' : s.style].filter(Boolean).join(' · ');
     if (offlineIds.has(s.id)) li.querySelector('span').innerHTML = '<i class="loff">↓</i>' + li.querySelector('span').textContent;
     ul.appendChild(li);
@@ -793,7 +829,21 @@ async function fetchCatalog() {
   } catch (e) {}
   return window.SONGS || null;
 }
-let catalogVersion = null;
+let catalogVersion = null, startupCatalogFresh = false;
+async function initialCatalog() {
+  if (typeof caches !== 'undefined') {
+    try {
+      const hit = await caches.match(new URL('tracks.json', location.href).href, { ignoreSearch: true });
+      if (hit) {
+        const j = await hit.json(), arr = Array.isArray(j) ? j : j.tracks;
+        if (Array.isArray(arr)) { catalogVersion = Array.isArray(j) ? null : j.version; return arr; }
+      }
+    } catch (e) {}
+  }
+  const arr = await fetchCatalog();
+  startupCatalogFresh = Array.isArray(arr);
+  return arr;
+}
 const bundledSong = s => ({ id: 'b:' + (s.file || s.title), slug: s.id || (s.file || '').split('/').pop().replace(/\.[^.]+$/, ''), title: s.title || (s.file || '').split('/').pop().replace(/\.[^.]+$/, ''), artist: s.artist || 'Odisus', style: s.style || '', cover: s.cover || '', color: s.color || '',
     duration: s.duration || 0, peaks: s.peaks || null, url: s.file || '', file: s.file || '', vibes: Array.isArray(s.vibes) ? s.vibes : [], pending: !s.file, suno: s.suno, _titleSet: !!s.title, _artistSet: !!s.artist, featured: !!s.featured, video: s.video || '' });
 
@@ -855,7 +905,7 @@ async function refreshCatalog() {
   const before = lib.filter(s => !s.user).map(s => s.id).join('|');
   const keep = cur();
   lib = next.concat(users);
-  lib.forEach(predecode);
+  warmCovers(true);
   const changed = before !== next.map(s => s.id).join('|');
   if (changed) { rebuildQueue(keep && lib.includes(keep) ? keep : undefined); cards.forEach(el => el.remove()); cards.clear(); renderStack(true); showSong(0); if (!loadedId || !lib.some(s => s.id === loadedId)) { loadedId = null; loadCur(); } renderList(); }
   return changed ? 1 : 0;
@@ -987,7 +1037,7 @@ async function renderManage() {
   $('#m-count').textContent = '(' + lib.length + ')';
   for (const s of lib) {
     const li = document.createElement('li'); li.dataset.id = s.id;
-    li.innerHTML = '<img alt="" src="' + esc(s.cover || '') + '"><div class="lt"><b></b><span></span></div><button class="ldl" aria-label="Remove ' + esc(s.title) + '">' + trashSvg + '</button>';
+    li.innerHTML = '<img alt="" src="' + esc(coverSrc(s.cover) || '') + '"><div class="lt"><b></b><span></span></div><button class="ldl" aria-label="Remove ' + esc(s.title) + '">' + trashSvg + '</button>';
     li.querySelector('b').textContent = s.title;
     li.querySelector('span').textContent = (offlineIds.has(s.id) ? '↓ Saved offline · ' : (s.pending ? '' : 'Not saved offline · ')) + (s.duration ? fmt(s.duration) : '') + (s.user ? ' · added with ＋' : '');
     ul.appendChild(li);
@@ -1019,7 +1069,7 @@ function setupOfflineUI() {
   window.addEventListener('offline', updateSyncPill);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && navigator.onLine) refreshCatalog().then(() => refreshOfflineIds()); });
   onDecks('playing', () => { setTimeout(refreshOfflineIds, 4000); });   // the service worker saves songs as they play
-  if (navigator.onLine) refreshCatalog().then(() => refreshOfflineIds());
+  if (navigator.onLine && !startupCatalogFresh) refreshCatalog().then(() => refreshOfflineIds());
 }
 
 // ======================= v1.2: vibe playlists, sleep timer, crossfade =======================
@@ -1277,22 +1327,28 @@ $('#m-list').addEventListener('click', e => {
 });
 
 async function init() {
-  catalog = ((await fetchCatalog()) || []).map(bundledSong);
+  const savedSongs = dbAll(); savedSongs.catch(() => {});
+  catalog = ((await initialCatalog()) || []).map(bundledSong);
   lib = catalog.filter(s => !deletedIds.includes(s.id)).map(s => Object.assign({}, s));
-  try { (await dbAll()).sort((a, b) => a.added - b.added).forEach(r => {
+  try { (await savedSongs).sort((a, b) => a.added - b.added).forEach(r => {
     const s = fromRecord(r), dup = lib.findIndex(x => x.pending && x.title.toLowerCase() === r.title.toLowerCase());
     if (dup >= 0) { s.color = lib[dup].color || s.color; lib[dup] = s; } else lib.push(s);
   }); } catch (e) { console.warn('IndexedDB unavailable', e); }
-  lib.forEach(predecode);
-  await refreshOfflineIds();
   layout();
   const last = lib.find(s => s.id === st.last && !s.pending) || lib.find(s => s.featured && !s.pending) || lib.find(s => !s.pending) || lib[0];
-  rebuildQueue(last); renderStack(true); syncModes(); showSong(0); loadCur(); syncPlay();
+  rebuildQueue(last); coversStarted = true; renderStack(true); syncModes(); showSong(0); loadCur(); syncPlay();
+  // Offline status is not needed to show the first case.
+  refreshOfflineIds().then(() => updateSyncPill()).catch(e => console.warn('Offline status unavailable', e));
   lib.filter(s => !s.user && s.url && (!s.cover || !s.color || !s._titleSet)).forEach(enrichBundled);
   setupOfflineUI();
   renderVibes(); renderSleep();
   // entrance: cards fly in from the back
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) cards.forEach((el, v) => { const k = v - pos; place(el, VISIBLE, 0); el.getBoundingClientRect(); setTimeout(() => place(el, k, .9), 60 + k * 45); });
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    cards.forEach(el => place(el, VISIBLE, 0));
+    stackEl.getBoundingClientRect();   // one layout for the whole entrance instead of one per case
+    cards.forEach((el, v) => { const k = v - pos; setTimeout(() => { if (cards.get(v) === el) place(el, v - pos, .45); }, 20 + Math.max(0, Math.min(k, 6)) * 12); });
+  }
+  mvBootTimer = setTimeout(releaseBootVideo, navigator.onLine ? 900 : 0);
 }
 window.SS = { front, get playPos() { return playPos; }, get au() { return au; }, decks: () => [deckA, deckB].map(d => ({ paused: d.paused, vol: +d.volume.toFixed(2), t: +d.currentTime.toFixed(1), src: (d.getAttribute('src') || '').split('/').pop().slice(0, 30) })), preloadState: () => preloaded, setSleep, setSleepEndIn: ms => { sleep.endsAt = Date.now() + ms; }, sleepLeft: () => sleep.endsAt ? sleep.endsAt - Date.now() : 0, sleepState: () => ({ mode: sleep.mode, endOfSong: sleep.endOfSong, endsAt: sleep.endsAt }), setCrossfade: v => { st.crossfade = v; save(); }, get filter() { return st.filter; }, setFilter, vibesOf, get deletedIds() { return deletedIds; }, get offlineIds() { return offlineIds; }, get catalog() { return catalog; }, syncOffline, removeSong, restoreSong, refreshCatalog, get lib() { return lib; }, mvState: () => ({ src: mvSrc, pref: mvPref, on: mvTheaterOn(), failed: [...mvFailed], muted: mv.muted, paused: mv.paused, t: mv.currentTime, rs: mv.readyState }), get queue() { return queue; }, get pos() { return pos; }, get picking() { return picking; }, cur, readID3, dominantColor, addFiles, go, pick, play, pause };
 // ======================= v1.3.1: music videos (muted <video> synced to the <audio> master clock) =======================
@@ -1316,6 +1372,12 @@ function mvFollowPlay() {
   const wantPlay = mvTheaterOn() && !au.paused && !au.ended && !document.hidden;
   if (wantPlay) { mvSeek(false); if (mv.paused) { const p = mv.play(); if (p && p.catch) p.catch(() => {}); } }
   else if (!mv.paused) mv.pause();
+}
+let mvBootPending = true, mvBootTimer = 0;
+function releaseBootVideo() {
+  if (!mvBootPending) return;
+  mvBootPending = false; clearTimeout(mvBootTimer);
+  updateVideo();
 }
 function mvDrop() {
   if (!mvSrc && !mv.getAttribute('src')) return;
@@ -1353,13 +1415,16 @@ function updateVideo() {
   mvToggle.querySelectorAll('button').forEach(b => { const a = (b.dataset.mv === 'video') === on; b.classList.toggle('on', a); b.setAttribute('aria-pressed', String(a)); });
   const bm = $('#badge-mv'); if (bm) bm.hidden = !(s && s.video);
   if (!avail) { mvDrop(); return; }
-  if (mvSrc !== path) { mvDrop(); mvLoad(path); }
+  if (mvSrc !== path) {
+    if (mvBootPending && path && navigator.onLine) return;
+    mvDrop(); mvLoad(path);
+  }
   else { mvSeek(false); mvFollowPlay(); }
 }
 mv.addEventListener('error', () => { if (mvSrc) mvFail(mvSrc); });
 mvToggle.addEventListener('click', e => {
   const b = e.target.closest('button[data-mv]'); if (!b) return;
-  mvPref = b.dataset.mv; updateVideo(); if (mvPref === 'video') mvSeek(true); mvFollowPlay(); buzz(8);
+  mvPref = b.dataset.mv; if (mvBootPending && mvPref === 'video') releaseBootVideo(); else updateVideo(); if (mvPref === 'video') mvSeek(true); mvFollowPlay(); buzz(8);
 });
 mvToggle.addEventListener('pointerdown', e => e.stopPropagation());
 onDecks('play', mvFollowPlay); onDecks('playing', mvFollowPlay); onDecks('pause', mvFollowPlay); onDecks('ended', mvFollowPlay);
@@ -1377,7 +1442,45 @@ const _refreshCatalog = refreshCatalog; refreshCatalog = async function () { con
 
 init();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const registerSW = () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  // On a first visit, let the initial covers get ahead of the offline-shell download.
+  if (navigator.serviceWorker.controller) registerSW();
+  else {
+    const later = () => setTimeout(registerSW, 800);
+    if (document.readyState === 'complete') later(); else window.addEventListener('load', later, { once: true });
+  }
+  navigator.serviceWorker.addEventListener('message', e => {
+    const m = e.data;
+    if (!m || m.type !== 'cover-updated' || !m.url) return;
+    coverRevisions.set(m.url, String(m.revision));
+    for (const src of [...decoded.keys()]) {
+      if (!/^(blob:|data:)/.test(src) && coverKey(src) === m.url) decoded.delete(src);
+    }
+    const src = coverSrc(m.url);
+    document.querySelectorAll('img').forEach(img => {
+      const current = img.getAttribute('src');
+      if (current && !/^(blob:|data:)/.test(current) && coverKey(current) === m.url) img.src = src;
+    });
+    ['#bg0', '#bg1'].forEach(sel => {
+      const el = $(sel), css = el.style.getPropertyValue('--img');
+      const match = css.match(/url\(["']?(.*?)["']?\)/);
+      if (match && !/^(blob:|data:)/.test(match[1]) && coverKey(match[1]) === m.url) el.style.setProperty('--img', 'url("' + src + '")');
+    });
+    warmCovers(true);
+    const song = cur(); if (song && song.cover && !song.user && coverKey(song.cover) === m.url) updateSession();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (navigator.serviceWorker.controller) {
+      const urls = new Set();
+      document.querySelectorAll('img').forEach(img => {
+        const src = img.getAttribute('src');
+        if (src && !/^(blob:|data:)/.test(src)) urls.add(coverKey(src));
+      });
+      navigator.serviceWorker.controller.postMessage({ type: 'revalidate-covers', urls: [...urls] });
+    }
+    navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {});
+  });
   navigator.serviceWorker.addEventListener('controllerchange', () => { const s = cur(); if (au.paused && s && s.id === loadedId && !s.user) { const t = au.currentTime; au.src = bust(s.playUrl || s.url); if (t) au.addEventListener('loadedmetadata', () => { au.currentTime = t; }, { once: true }); } });
 }
 })();

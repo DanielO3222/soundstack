@@ -1,5 +1,5 @@
-// SoundStack service worker v1.3.6 — app shell offline + offline songs with iOS-safe Range (206) responses.
-const VERSION = 'ss-v1.3.6';
+// SoundStack service worker v1.3.7 — app shell offline + offline songs with iOS-safe Range (206) responses.
+const VERSION = 'ss-v1.3.7';
 const SHELL_CACHE = 'ss-shell-' + VERSION;
 const AUDIO_CACHE = 'suno-audio-v1';          // MP3s + covers saved for offline (kept across app updates)
 const LEGACY_MUSIC = 'ss-music-1';            // songs cached by v1.0.0 (still readable)
@@ -56,27 +56,66 @@ function cacheSong(url) {
     .catch(() => {}).then(() => { delete inflight[url]; });
   return inflight[url];
 }
+const cacheDelays = {};
 async function songResponse(e, url) {
   const hit = await findCached(url);
   if (hit) return ranged(hit, e.request.headers.get('range'), 'audio/mpeg');
-  e.waitUntil(cacheSong(url));
+  // Give the requested audio stream priority before saving the full song for offline use.
+  if (!cacheDelays[url]) {
+    cacheDelays[url] = new Promise(resolve => setTimeout(resolve, 1800))
+      .then(() => cacheSong(url)).finally(() => { delete cacheDelays[url]; });
+  }
+  e.waitUntil(cacheDelays[url]);
   const r = await fetch(e.request);
   // re-wrapped so every range the player gets has the same (synthetic) origin; Chrome errors when cached and network ranges mix
   return new Response(r.body, { status: r.status, statusText: r.statusText, headers: r.headers });
 }
-async function coverResponse(req, url) {
-  // v1.3.1: covers can be swapped in place (same file name). Online: network first (revalidating) so a replaced cover shows up,
-  // falling back to the saved copy. Offline: saved copy first, exactly as before.
-  const offline = self.navigator && self.navigator.onLine === false;
-  if (offline) { const hit = await findCached(url); if (hit) return hit; }
-  try {
+// Show saved covers immediately and revalidate once per page load.
+const coverChecks = new Map();
+const shellChecks = new Set();
+async function coverChanged(a, b) {
+  const ae = a.headers.get('etag'), be = b.headers.get('etag');
+  if (ae && be) return ae !== be;
+  const aa = await a.arrayBuffer(), bb = await b.arrayBuffer();
+  if (aa.byteLength !== bb.byteLength) return true;
+  const x = new Uint8Array(aa), y = new Uint8Array(bb);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return true;
+  return false;
+}
+function refreshCover(url, hit) {
+  if (coverChecks.has(url)) return coverChecks.get(url);
+  const previous = hit ? hit.clone() : null;
+  const task = (async () => {
     const r = await fetch(new Request(url, { cache: 'no-cache' }));
-    if (r.ok && r.status === 200) { const copy = r.clone(); caches.open(AUDIO_CACHE).then(c => c.put(url, copy)).catch(() => {}); return r; }
-    throw new Error('bad status');
+    if (!r.ok || r.status !== 200) throw new Error('bad cover response');
+    const changed = previous ? await coverChanged(previous, r.clone()) : false;
+    const c = await caches.open(AUDIO_CACHE);
+    await c.put(url, r.clone());
+    if (changed) {
+      const clients = await self.clients.matchAll({ type: 'window' });
+      clients.forEach(c => c.postMessage({ type: 'cover-updated', url, revision: Date.now() }));
+    }
+    return r;
+  })();
+  coverChecks.set(url, task);
+  task.then(() => {}, () => coverChecks.delete(url));
+  // Keep only completion state after the request finishes, rather than retaining response bodies.
+  task.then(() => { if (coverChecks.get(url) === task) coverChecks.set(url, Promise.resolve(null)); }, () => {});
+  return task;
+}
+async function coverResponse(req, url, e) {
+  const hit = await findCached(url);
+  if (hit) {
+    if (self.navigator.onLine !== false) e.waitUntil(refreshCover(url, hit).then(() => {}).catch(() => {}));
+    return hit;
+  }
+  try {
+    let r = await refreshCover(url, null);
+    if (r) return r.clone();
+    r = await findCached(url);
+    if (r) return r;
+    throw new Error('cover unavailable');
   } catch (err) {
-    const hit = await findCached(url);
-    if (hit) return hit;
-    // nothing saved and no network: hand back an empty image instead of a 504 so a missing cover never logs a console error
     return new Response(TRANSPARENT_GIF, { status: 200, headers: { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' } });
   }
 }
@@ -91,11 +130,29 @@ async function tracksResponse(req) {
     return hit || new Response('', { status: 504 });
   }
 }
-async function shellResponse(req) {
-  // network first so updates show up; cached copy when offline
+const SHELL_URLS = new Set(SHELL.map(abs));
+async function shellResponse(req, e) {
+  const u = new URL(req.url), clean = u.origin + u.pathname;
+  if (SHELL_URLS.has(clean) || req.mode === 'navigate') {
+    const c = await caches.open(SHELL_CACHE);
+    let hit = await c.match(clean, { ignoreSearch: true });
+    if (!hit && req.mode === 'navigate') hit = await c.match(abs('index.html')) || await c.match(abs('./'));
+    if (hit) {
+      if (!shellChecks.has(clean) && self.navigator.onLine !== false) {
+        shellChecks.add(clean);
+        e.waitUntil((async () => {
+          try {
+            const r = await fetch(clean, { cache: 'no-cache' });
+            if (r.ok && r.status === 200) await c.put(clean, r);
+          } catch (err) { shellChecks.delete(clean); }
+        })());
+      }
+      return hit;
+    }
+  }
   try {
     const r = await fetch(req);
-    if (r.ok && r.status === 200) { const copy = r.clone(); caches.open(SHELL_CACHE).then(c => c.put(req, copy)).catch(() => {}); }
+    if (r.ok && r.status === 200) { const copy = r.clone(); e.waitUntil(caches.open(SHELL_CACHE).then(c => c.put(req, copy)).catch(() => {})); return r; }
     return r;
   } catch (err) {
     const hit = await caches.open(SHELL_CACHE).then(c => c.match(req, { ignoreSearch: true }));
@@ -104,14 +161,29 @@ async function shellResponse(req) {
     return new Response('', { status: 504 });
   }
 }
+self.addEventListener('message', e => {
+  if (!e.data || e.data.type !== 'revalidate-covers') return;
+  coverChecks.clear();
+  e.waitUntil((async () => {
+    for (const url of e.data.urls || []) {
+      try {
+        const u = new URL(url);
+        if (u.origin !== location.origin || !/\/covers\/[^/]+\.(jpe?g|png|webp)$/i.test(u.pathname)) continue;
+        const hit = await findCached(u.href);
+        if (hit) await refreshCover(u.href, hit);
+      } catch (err) {}
+    }
+  })());
+});
 
 self.addEventListener('fetch', e => {
+  if (e.request.mode === 'navigate') { coverChecks.clear(); shellChecks.clear(); }
   const req = e.request, u = new URL(req.url);
   if (req.method !== 'GET' || u.origin !== location.origin) return;
   const url = u.origin + u.pathname;
   if (/\/songs\/[^/]+\.(mp3|m4a|wav|aac|ogg|flac)$/i.test(u.pathname)) { e.respondWith(songResponse(e, url).catch(() => new Response('', { status: 504 }))); return; }
-  if (/\/covers\/[^/]+\.(jpe?g|png|webp)$/i.test(u.pathname)) { e.respondWith(coverResponse(req, url)); return; }
+  if (/\/covers\/[^/]+\.(jpe?g|png|webp)$/i.test(u.pathname)) { e.respondWith(coverResponse(req, url, e)); return; }
   if (/\/videos\//i.test(u.pathname)) return;   // music videos stream straight from the network (Range requests); never stored by Sync Offline
   if (/\/tracks\.json$/i.test(u.pathname)) { e.respondWith(tracksResponse(req)); return; }
-  e.respondWith(shellResponse(req));
+  e.respondWith(shellResponse(req, e));
 });
